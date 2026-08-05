@@ -41,8 +41,11 @@ To add support for a new tax year, add an entry to the `exchangeRates` object in
 "2026": { "usdCzk": 22.50, "eurCzk": 25.00 }
 ```
 
-The official rates are published by the Czech Financial Administration at:
-https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf
+The official rates are published by the Czech Financial Administration. Instructions for the configured years are:
+- 2024: Pokyn GFŘ-D-66 — https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-66.pdf
+- 2025: Pokyn GFŘ-D-75 — https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR_D-75_podpis.pdf
+
+GFŘ issues a new instruction for each tax year, so adding a year requires citing the official instruction for that year rather than reusing a fixed-number PDF.
 
 ---
 

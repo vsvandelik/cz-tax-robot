@@ -59,7 +59,8 @@ The generated workbook applies the assumptions below. This is calculation guidan
 
 Authoritative sources:
 - Income Taxes Act No. 586/1992 Coll. (consolidated wording): https://www.zakonyprolidi.cz/cs/1992-586
-- Financial Administration — annual unified exchange rates under §38 (*jednotný kurz*, Pokyn GFŘ-D-63): https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf
+- Financial Administration — 2024 annual unified exchange rates, Pokyn GFŘ-D-66: https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-66.pdf
+- Financial Administration — 2025 annual unified exchange rates, Pokyn GFŘ-D-75: https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR_D-75_podpis.pdf
 
 ## Configuration
 
@@ -74,8 +75,11 @@ All configurable values live in `config.json`:
 }
 ```
 
-**To add a new tax year**, add an entry to the `exchangeRates` object. These are the annual unified exchange rates (*jednotný kurz*) under §38, published by the Czech Financial Administration:
-https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf
+**To add a new tax year**, add an entry to the `exchangeRates` object. These are the annual unified exchange rates (*jednotný kurz*) under §38, published by the Czech Financial Administration. Official instructions for the configured years:
+- 2024: Pokyn GFŘ-D-66 — https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-66.pdf
+- 2025: Pokyn GFŘ-D-75 — https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR_D-75_podpis.pdf
+
+GFŘ issues a new instruction for each tax year, so adding a year requires citing the official instruction for that year rather than reusing a fixed-number PDF.
 
 ## Testing
 
