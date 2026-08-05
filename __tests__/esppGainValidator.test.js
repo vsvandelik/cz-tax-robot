@@ -14,6 +14,10 @@ function captureError(callback) {
 }
 
 describe('validateEsppGains', () => {
+    it('exports a stable invalid gain error code', () => {
+        expect(INVALID_ESPP_GAIN).toBe('INVALID_ESPP_GAIN');
+    });
+
     it('accepts an empty ESPP list', () => {
         expect(() => validateEsppGains([])).not.toThrow();
     });
@@ -42,18 +46,34 @@ describe('validateEsppGains', () => {
             { date: '01-12-2025', gainFromPurchase, source: 'Fidelity' },
         ]));
 
-        expect(INVALID_ESPP_GAIN).toBe('INVALID_ESPP_GAIN');
         expect(error).toBeInstanceOf(Error);
         expect(error.code).toBe('INVALID_ESPP_GAIN');
         expect(error.message).toContain('01-12-2025');
         expect(error.message).toContain('Employee Stock Purchase Summary');
     });
 
-    it('uses a numbered fallback when the entry date is missing', () => {
+    it.each([
+        ['undefined', undefined],
+        ['null', null],
+        ['number', 42],
+        ['string', 'invalid'],
+        ['boolean', true],
+    ])('rejects a %s list entry with the actionable error', (description, entry) => {
+        const error = captureError(() => validateEsppGains([entry]));
+
+        expect(error).toBeInstanceOf(Error);
+        expect(error.code).toBe(INVALID_ESPP_GAIN);
+        expect(error.message).toContain('ESPP purchase 1');
+        expect(error.message).toContain('Employee Stock Purchase Summary');
+    });
+
+    it('uses the second entry number when an invalid second entry has no date', () => {
         const error = captureError(() => validateEsppGains([
-            { gainFromPurchase: undefined, source: 'Fidelity' },
+            { date: '01-12-2025', gainFromPurchase: 15.23, source: 'Fidelity' },
+            null,
         ]));
 
-        expect(error.message).toContain('ESPP purchase 1');
+        expect(error.code).toBe(INVALID_ESPP_GAIN);
+        expect(error.message).toContain('ESPP purchase 2');
     });
 });
