@@ -36,43 +36,59 @@ tax period.
    `Employee Stock Purchase Summary`.
 2. The Fidelity translator carries the parsed value unchanged into each ESPP
    stock entry.
-3. Validation runs before Excel generation for the selected tax years.
+3. A focused ESPP validation helper validates the selected tax years before
+   Excel generation.
 4. The Excel generator writes the USD gain and converts it to CZK using the
    selected year's configured USD/CZK rate.
 5. The CZK gain is included in the employment-income summary and tax-form
    instructions.
 
-Annual Fidelity summaries do not contain the required per-purchase gain.
-Annual-summary ESPP activity therefore cannot produce an ESPP tax result and
-must require the corresponding quarterly statement.
+Annual Fidelity summaries do not contain the required per-purchase gain. The
+translator must therefore:
+
+- omit the ESPP entry when the annual summary reports no ESPP purchases; and
+- represent annual-summary ESPP activity as unavailable data, not as numeric
+  zero, so validation can require the corresponding quarterly statement.
 
 ## Validation and Error Handling
 
 Every selected Fidelity ESPP purchase must contain an explicitly parsed,
-finite `gainFromPurchase` number. The implementation must distinguish a
-present numeric zero from missing data; truthiness checks such as `value || 0`
-are prohibited.
+finite, non-negative `gainFromPurchase` number. The implementation must
+distinguish a genuine numeric zero from missing or annual-summary-only data;
+truthiness checks such as `value || 0` are prohibited.
 
-Missing or invalid gain data stops Excel generation. The error must explain
-which purchase is affected and instruct the user to upload the quarterly
-Fidelity statement containing the `Employee Stock Purchase Summary`.
+A standalone validation helper owns this rule so it can be tested separately
+from workbook rendering. Excel generation invokes the helper before writing
+the workbook. Invalid data raises an error carrying the stable code
+`INVALID_ESPP_GAIN`. The `/select-years` API maps that code to HTTP 400 and
+returns its actionable message; unexpected generation failures remain HTTP
+500.
+
+The validation message must identify the affected purchase by date when
+available and instruct the user to upload the quarterly Fidelity statement
+containing the `Employee Stock Purchase Summary`.
 
 There is no configured-percentage fallback and no silent zero fallback. An
 estimated value could understate employment income and would contradict the
 strict source-data requirement.
 
-Existing explicit exchange-rate error behavior remains intact.
+Existing exchange-rate behavior remains intact: missing rates produce warnings
+and zero CZK values. This intentionally differs from ESPP gain handling because
+the requested strict source-data rule applies specifically to the tax-base
+amount.
 
 ## Rebase Strategy
 
-Rebase the two PR commits onto the current `upstream/master`. Resolve the
+Create a local backup ref for the pre-rebase PR tip, then rebase the PR work
+onto the current `upstream/master`. Resolve the
 overlapping changes in `excelGenerator.js` and its tests by integrating the
 ESPP gain columns and formulas into the latest upstream workbook structure.
 Preserve upstream crypto reporting, renamed tax-form sheets and rows, and all
 other changes introduced after the original PR base.
 
-The final branch should contain the rebased functional commits plus any focused
-validation, documentation, and test commits required by this design.
+The final branch should contain the rebased functional commits plus the design
+commit and any focused validation, documentation, and test commits required by
+this design.
 
 ## Tests
 
@@ -80,7 +96,8 @@ Add focused coverage for:
 
 - exact `Gain from Purchase` parsing and translator pass-through;
 - explicit numeric zero remaining distinguishable from missing data;
-- rejection of missing, `NaN`, or otherwise invalid gain values;
+- rejection of missing, negative, `NaN`, or otherwise invalid gain values;
+- successful annual-report processing when no ESPP activity exists;
 - rejection of annual-summary ESPP activity without quarterly gain data;
 - successful Excel generation with valid Fidelity ESPP gain data;
 - correct USD-to-CZK formula integration on the latest upstream workbook;
@@ -96,3 +113,6 @@ requested rebase rewrites its history. Reply to the linked GitHub comment after
 the push, stating that conflicts are resolved and summarizing the strict
 Fidelity-gain validation and Czech-law assumptions.
 
+If the lease is rejected because the remote branch moved, stop without
+overwriting it, inspect the new remote commits, and reconcile them before any
+subsequent push.
