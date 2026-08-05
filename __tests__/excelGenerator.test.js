@@ -1,5 +1,6 @@
 const { generate } = require('../excelGenerator');
 const config = require('../config.json');
+const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
 
 // ── Helpers for inspecting generated workbook content ────────────────────────
 
@@ -124,6 +125,45 @@ describe('excelGenerator', () => {
             expect(wb).toBeDefined();
         });
 
+        it('should reject an ESPP entry with a missing Gain from Purchase', () => {
+            expect(() => generate(makeInput({
+                esppStocks: [{
+                    date: `01-12-${knownYear}`,
+                    amount: 11,
+                    pricePerUnit: 12,
+                    price: 132,
+                    source: 'Fidelity',
+                }],
+            }))).toThrow(expect.objectContaining({ code: INVALID_ESPP_GAIN }));
+        });
+
+        it('should reject an annual-summary shaped ESPP entry with an unavailable per-purchase gain', () => {
+            expect(() => generate(makeInput({
+                esppStocks: [{
+                    date: 'Jan 1 - Dec 31',
+                    amount: 1,
+                    pricePerUnit: 3000,
+                    price: 3000,
+                    gainFromPurchase: undefined,
+                    source: 'Fidelity',
+                }],
+            }))).toThrow(expect.objectContaining({ code: INVALID_ESPP_GAIN }));
+        });
+
+        it('should accept an explicit zero Gain from Purchase', () => {
+            const wb = generate(makeInput({
+                esppStocks: [{
+                    date: `01-12-${knownYear}`,
+                    amount: 11,
+                    pricePerUnit: 12,
+                    price: 132,
+                    gainFromPurchase: 0,
+                    source: 'Fidelity',
+                }],
+            }));
+            expect(wb).toBeDefined();
+        });
+
         it('should handle Degiro source with CZK styling (no exchange rate conversion)', () => {
             const wb = generate(makeInput({
                 stocks: [
@@ -166,7 +206,7 @@ describe('excelGenerator', () => {
                     { date: '06-15-2020', amount: 85, tax: 12.75, source: 'Fidelity' },
                 ],
                 esppStocks: [
-                    { date: '01-12-2020', amount: 11, pricePerUnit: 12, price: 132, source: 'Fidelity' },
+                    { date: '01-12-2020', amount: 11, pricePerUnit: 12, price: 132, gainFromPurchase: 14.67, source: 'Fidelity' },
                 ],
             }));
             expect(wb).toBeDefined();
@@ -229,7 +269,7 @@ describe('excelGenerator', () => {
                     { date: `06-15-${knownYear}`, amount: 85, tax: 12.75, source: 'Fidelity' },
                 ],
                 esppStocks: [
-                    { date: `01-12-${knownYear}`, amount: 11, pricePerUnit: 12, price: 132, source: 'Fidelity' },
+                    { date: `01-12-${knownYear}`, amount: 11, pricePerUnit: 12, price: 132, gainFromPurchase: 14.67, source: 'Fidelity' },
                 ],
             }));
             expect(wb).toBeDefined();

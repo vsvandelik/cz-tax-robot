@@ -1,4 +1,5 @@
 const xl = require("excel4node");
+const { validateEsppGains } = require('./esppGainValidator');
 
 const SKIP_ROW = 2;
 const SKIP_HEADER = 2;
@@ -333,6 +334,8 @@ const CZ = {
  * @return {xl.Workbook} Workbook
  */
 const generate = (input) => {
+    validateEsppGains(input.esppStocks);
+
     const wb = new xl.Workbook();
 
     const en_ws = wb.addWorksheet(EN.sheet, WORKSHEET_OPTIONS);
@@ -570,7 +573,7 @@ const populateWorksheet = (ws, input, locale) => {
             }
 
             // Gain from Purchase (directly from Fidelity statement)
-            const gain = s.gainFromPurchase || 0;
+            const gain = s.gainFromPurchase;
             ws.cell(rowCursor + i, 6).number(gain).style(style);
             if (isSourceCZK(s.source)) {
                 ws.cell(rowCursor + i, 7).number(gain).style(CZK);
