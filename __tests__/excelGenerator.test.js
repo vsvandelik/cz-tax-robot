@@ -519,7 +519,6 @@ describe('excelGenerator', () => {
                 inputs: {
                     exchangeRatesForYears: {},
                     getExchangeRateForDay: () => 22.0,
-                    esppDiscount: config.esppDiscount,
                 },
                 stocks: [],
                 dividends: [],
