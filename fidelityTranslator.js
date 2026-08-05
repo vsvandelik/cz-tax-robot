@@ -25,16 +25,20 @@ const translateFidelityReports = entries => {
 
     if (containsYearlyReport && entries.length === 1) {
         const [ yearlyReport ] = entries;
-        const esppStocks = yearlyReport.espp.bought
-            ? [{
+        // A strict numeric zero means no ESPP activity occurred. Anything else — a positive
+        // amount, or an unavailable/non-numeric value from a missing "Securities Bought" line —
+        // must still surface an ESPP entry (with an unavailable gain) so validation can reject it
+        // instead of the purchase being silently dropped.
+        const esppStocks = yearlyReport.espp.bought === 0
+            ? []
+            : [{
                 date: yearlyReport.period,
                 amount: 1,
                 pricePerUnit: yearlyReport.espp.bought,
                 price: yearlyReport.espp.bought,
                 gainFromPurchase: undefined,
                 source: 'Fidelity',
-            }]
-            : [];
+            }];
 
         return {
             stocks: [{

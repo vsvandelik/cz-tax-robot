@@ -21,7 +21,9 @@ const { getLinesFromPdfAsync } = require('./utils');
 
 const extractMeaningfulInformation = fidelityReportLines => {
     const tofloat = value => parseFloat(value.replace('$', '').replace(',', ''));
-    const negate = number => typeof number === 'number' ? -number : number;
+    // Avoid producing -0 (e.g. from negating an explicit 0) so downstream strict equality
+    // checks (bought === 0) and equality assertions behave intuitively.
+    const negate = number => typeof number === 'number' ? (number === 0 ? 0 : -number) : number;
 
     const getLocation = (field, section, delta = 0) => {
         const offset = section 
@@ -36,7 +38,9 @@ const extractMeaningfulInformation = fidelityReportLines => {
                 exists: () => false,
                 next: () => undefined,
                 nextString: () => '',
-                nextFloat: () => 0
+                nextFloat: () => 0,
+                // Strict read path: distinguishes a genuinely missing field from a parsed zero.
+                nextFloatStrict: () => undefined
             };
         }
 
@@ -45,6 +49,17 @@ const extractMeaningfulInformation = fidelityReportLines => {
             next: () => getLocation(field, undefined, subArrayIndex + offset + 1),
             nextString: n => fidelityReportLines[offset + subArrayIndex + n],
             nextFloat: (n = 1) => tofloat(fidelityReportLines[offset + subArrayIndex + n]) || 0,
+            // Strict read path: returns undefined for a missing or non-numeric value instead of
+            // silently collapsing it to 0. Callers that must not confuse "unavailable" with
+            // "explicitly zero" (e.g. ESPP gain/bought amounts) should use this instead of nextFloat.
+            nextFloatStrict: (n = 1) => {
+                const raw = fidelityReportLines[offset + subArrayIndex + n];
+                if (raw === undefined) {
+                    return undefined;
+                }
+                const parsed = tofloat(raw);
+                return Number.isNaN(parsed) ? undefined : parsed;
+            },
         };
     }
         
@@ -64,7 +79,9 @@ const extractMeaningfulInformation = fidelityReportLines => {
                 taxesPaid: negate(getLocation('Taxes Withheld').nextFloat())
             },
             espp: {
-                bought: negate(getLocation('Securities Bought').nextFloat())
+                // Strict parsing: a missing/non-numeric "Securities Bought" value must stay
+                // undefined so it is not confused with a genuine zero (no ESPP purchases).
+                bought: negate(getLocation('Securities Bought').nextFloatStrict())
             }
         }
     }
@@ -94,12 +111,18 @@ const extractMeaningfulInformation = fidelityReportLines => {
         }
     }
 
-    if (esppIncome) {
-        const { nextString, nextFloat } = getLocation('Employee Purchase', 'Employee Stock Purchase Summary');
+    // Detect the summary by its own section/entry, not solely by a truthy cash-flow total, so a
+    // present "Employee Stock Purchase Summary" is never silently skipped because "Total
+    // Securities Bought" failed to parse.
+    const esppPurchaseSummary = getLocation('Employee Purchase', 'Employee Stock Purchase Summary');
+
+    if (esppPurchaseSummary.exists()) {
+        const { nextString, nextFloat, nextFloatStrict } = esppPurchaseSummary;
         
         const price = tofloat(nextString(2).replace('$', ''));
         const quantity = nextFloat(4);
-        const gainFromPurchase = nextFloat(5);
+        // Strict parsing: a missing/non-numeric gain must stay undefined, never collapse to 0.
+        const gainFromPurchase = nextFloatStrict(5);
 
         reportSummary.espp.list = [{
             date: nextString(1).trim(),
@@ -188,5 +211,6 @@ function parseFromMemory(buffers) {
 
 module.exports = {
     parseFromDisk,
-    parseFromMemory
+    parseFromMemory,
+    extractMeaningfulInformation
 }
