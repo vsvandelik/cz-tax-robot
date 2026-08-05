@@ -34,6 +34,18 @@ const getCellFormula = (wb, sheetName, addr) => {
 /** Returns row number (1-based) from an Excel address like 'B10'. */
 const rowOf = (addr) => addr ? parseInt(addr.replace(/[A-Z]+/, ''), 10) : null;
 
+/** Returns the raw cell object for an address, or null. */
+const getCell = (wb, sheetName, addr) => {
+    const sheet = wb.sheets.find(s => s.name === sheetName);
+    return (sheet && addr && sheet.cells[addr]) || null;
+};
+
+/** Returns an address with its row shifted by delta (e.g. shiftRow('F18', 1) -> 'F19'). */
+const shiftRow = (addr, delta) => {
+    const match = addr && addr.match(/^([A-Z]+)(\d+)$/);
+    return match ? `${match[1]}${parseInt(match[2], 10) + delta}` : null;
+};
+
 describe('excelGenerator', () => {
     // Use the first year with known rates from config
     const knownYear = Object.keys(config.exchangeRates).find(y => {
@@ -162,6 +174,15 @@ describe('excelGenerator', () => {
                 }],
             }));
             expect(wb).toBeDefined();
+
+            const sheetName = 'English fixed USD-CZK';
+            const headerAddr = findCellAddr(wb, sheetName, 'Gain from Purchase (USD)');
+            const dataAddr = shiftRow(headerAddr, 1);
+            const dataCell = getCell(wb, sheetName, dataAddr);
+
+            expect(dataCell).not.toBeNull();
+            expect(dataCell.t).toBe('n');
+            expect(dataCell.v).toBe(0);
         });
 
         it('should handle Degiro source with CZK styling (no exchange rate conversion)', () => {

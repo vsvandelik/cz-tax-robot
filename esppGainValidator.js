@@ -13,7 +13,8 @@ function createInvalidEsppGainError(entry, index) {
 }
 
 function validateEsppGains(esppStocks = []) {
-    esppStocks.forEach((entry, index) => {
+    const entries = esppStocks === null ? [] : esppStocks;
+    entries.forEach((entry, index) => {
         if (entry === null || typeof entry !== 'object') {
             throw createInvalidEsppGainError(entry, index);
         }

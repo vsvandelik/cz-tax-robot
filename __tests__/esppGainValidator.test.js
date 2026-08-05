@@ -22,6 +22,10 @@ describe('validateEsppGains', () => {
         expect(() => validateEsppGains([])).not.toThrow();
     });
 
+    it('treats a null ESPP list like an empty list', () => {
+        expect(() => validateEsppGains(null)).not.toThrow();
+    });
+
     it('accepts a finite positive gain', () => {
         expect(() => validateEsppGains([
             { date: '01-12-2025', gainFromPurchase: 15.23, source: 'Fidelity' },
