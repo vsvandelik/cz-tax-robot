@@ -57,12 +57,12 @@ finite, non-negative `gainFromPurchase` number. The implementation must
 distinguish a genuine numeric zero from missing or annual-summary-only data;
 truthiness checks such as `value || 0` are prohibited.
 
-A standalone validation helper owns this rule so it can be tested separately
-from workbook rendering. Excel generation invokes the helper before writing
-the workbook. Invalid data raises an error carrying the stable code
-`INVALID_ESPP_GAIN`. The `/select-years` API maps that code to HTTP 400 and
-returns its actionable message; unexpected generation failures remain HTTP
-500.
+A standalone top-level `esppGainValidator.js` module owns this rule so it can
+be tested separately from workbook rendering. Excel generation invokes the
+helper before writing the workbook. Invalid data raises an error carrying the
+stable code `INVALID_ESPP_GAIN`. The `/status/:token/select-years` API catch
+path branches on that code, maps it to HTTP 400, and returns its actionable
+message; unexpected generation failures remain HTTP 500.
 
 The validation message must identify the affected purchase by date when
 available and instruct the user to upload the quarterly Fidelity statement
@@ -101,6 +101,7 @@ Add focused coverage for:
 - rejection of annual-summary ESPP activity without quarterly gain data;
 - successful Excel generation with valid Fidelity ESPP gain data;
 - correct USD-to-CZK formula integration on the latest upstream workbook;
+- HTTP 400 mapping for `INVALID_ESPP_GAIN` while unexpected errors remain 500;
 - preservation of all current upstream tests and PR behavior.
 
 Run the complete Jest suite after the rebase and inspect the final diff against
