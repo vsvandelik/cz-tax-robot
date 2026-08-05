@@ -210,7 +210,12 @@ const enqueueReportsProcessing = (files) => {
     return token;
 }
 
-const { getFoundYears, getESPPCount, filterByYears } = require('./serverHelpers');
+const {
+    getFoundYears,
+    getESPPCount,
+    filterByYears,
+    sendExcelGenerationError,
+} = require('./serverHelpers');
 
 app.get('/api/config', (req, res) => {
     res.json({ exchangeRates: config.exchangeRates });
@@ -317,7 +322,7 @@ app.post('/status/:token/select-years', (req, res) => {
         console.log('Error generating excel:', e);
         report.status.excel = 'failed';
         report.output.excel = e.message;
-        res.status(500).json({ error: e.message });
+        return sendExcelGenerationError(res, e);
     }
 });
 

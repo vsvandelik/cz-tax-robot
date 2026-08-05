@@ -1,6 +1,42 @@
-const { getFoundYears, getESPPCount, filterByYears } = require('../serverHelpers');
+const {
+    getFoundYears,
+    getESPPCount,
+    filterByYears,
+    sendExcelGenerationError,
+} = require('../serverHelpers');
 
 describe('serverHelpers', () => {
+    describe('sendExcelGenerationError', () => {
+        const createResponse = () => {
+            const res = {
+                status: jest.fn(),
+                json: jest.fn(),
+            };
+            res.status.mockReturnValue(res);
+            return res;
+        };
+
+        it('should return HTTP 400 for an invalid ESPP gain', () => {
+            const res = createResponse();
+            const error = { code: 'INVALID_ESPP_GAIN', message: 'invalid gain' };
+
+            sendExcelGenerationError(res, error);
+
+            expect(res.status).toHaveBeenCalledWith(400);
+            expect(res.json).toHaveBeenCalledWith({ error: 'invalid gain' });
+        });
+
+        it('should return HTTP 500 for an unexpected error', () => {
+            const res = createResponse();
+            const error = new Error('unexpected');
+
+            sendExcelGenerationError(res, error);
+
+            expect(res.status).toHaveBeenCalledWith(500);
+            expect(res.json).toHaveBeenCalledWith({ error: 'unexpected' });
+        });
+    });
+
     describe('getFoundYears', () => {
         it('should return only one year when all dates match', () => {
             const excelRaw = {

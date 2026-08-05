@@ -66,8 +66,14 @@ function filterByYears(excelRaw, selectedYears) {
     };
 }
 
+function sendExcelGenerationError(res, error) {
+    const status = error.code === 'INVALID_ESPP_GAIN' ? 400 : 500;
+    return res.status(status).json({ error: error.message });
+}
+
 module.exports = {
     getFoundYears,
     getESPPCount,
-    filterByYears
+    filterByYears,
+    sendExcelGenerationError,
 };
