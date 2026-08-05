@@ -214,8 +214,6 @@ const EN = {
     taxRow208Desc: 'Total Acquisition Cost (CZK)',
     taxRow209: 'Row 209',
     taxRow209Desc: 'Net Capital Gain (CZK)',
-    taxExchangeRateNote: 'Exchange rate source: Pokyn GFŘ-D-63 (annual fixed rate from Czech Financial Authority)',
-    taxExchangeRateUrl: 'https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -324,8 +322,6 @@ const CZ = {
     taxRow208Desc: 'Celkové pořizovací náklady (CZK)',
     taxRow209: 'Řádek 209',
     taxRow209Desc: 'Čistý kapitálový zisk (CZK)',
-    taxExchangeRateNote: 'Zdroj kurzu: Pokyn GFŘ-D-63 (roční pevný kurz Finanční správy ČR)',
-    taxExchangeRateUrl: 'https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
