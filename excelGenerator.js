@@ -113,8 +113,8 @@ const EN = {
     sheetCustomExchangeRate: 'English daily USD-CZK',
     inputs: 'Inputs',
     exchangeRate: 'Exchange Rate',
-    gainUSD: 'Gain (USD)',
-    gainCZK: 'Gain (CZK)',
+    gainUSD: 'Gain from Purchase (USD)',
+    gainCZK: 'Gain from Purchase (CZK)',
     stocksReceived: 'Stocks received',
     date: 'Date',
     amount: 'Amount',
@@ -223,8 +223,8 @@ const CZ = {
     sheetCustomExchangeRate: 'Česky denní USD-CZK',
     inputs: 'Vstupy',
     exchangeRate: 'Kurz',
-    gainUSD: 'Sleva z nákupu (USD)',
-    gainCZK: 'Sleva z nákupu (CZK)',
+    gainUSD: 'Příjem z nákupu (USD)',
+    gainCZK: 'Příjem z nákupu (CZK)',
     stocksReceived: 'Nabytí akcií',
     date: 'Datum',
     amount: 'Počet',
@@ -542,7 +542,7 @@ const populateWorksheet = (ws, input, locale) => {
 
     // ESPP
     rowCursor += input.dividends.length + 1 + SKIP_ROW;
-    let esppStockPriceDiscountSumCzk;
+    let esppGainSumCzk;
     if (input.esppStocks && input.esppStocks.length) {
         ws.cell(rowCursor + 0, 1).string(`${locale.esppStocks} (${input.esppStocks[0].source})`).style(TITLE);
         ws.cell(rowCursor + 1, 1).string(locale.date).style(HEADER);
@@ -593,15 +593,15 @@ const populateWorksheet = (ws, input, locale) => {
         const esppGainEnd = xl.getExcelCellRef(rowCursor + input.esppStocks.length - 1, 7);
         ws.cell(rowCursor + input.esppStocks.length, 6).style(YELLOW);
         ws.cell(rowCursor + input.esppStocks.length, 7).formula(`SUM(${esppGainBegin}:${esppGainEnd})`).style(YELLOW_CZK);
-        esppStockPriceDiscountSumCzk = xl.getExcelCellRef(rowCursor + input.esppStocks.length, 7);
+        esppGainSumCzk = xl.getExcelCellRef(rowCursor + input.esppStocks.length, 7);
 
         rowCursor += input.esppStocks.length + SKIP_ROW;
     }
 
 
     ws.cell(rowCursor + 0, 1).string(locale.overallStocksCZK).style(BLUE_TITLE);
-    ws.cell(rowCursor + 0, 2).formula(esppStockPriceDiscountSumCzk
-        ? `${stockPriceSumCzk}+${esppStockPriceDiscountSumCzk}`
+    ws.cell(rowCursor + 0, 2).formula(esppGainSumCzk
+        ? `${stockPriceSumCzk}+${esppGainSumCzk}`
         : `${stockPriceSumCzk}`
     ).style(BLUE_CZK);
     ws.cell(rowCursor + 1, 1).string(locale.overallDividendsCZK).style(BLUE_TITLE);

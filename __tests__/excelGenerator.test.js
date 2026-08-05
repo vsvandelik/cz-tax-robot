@@ -110,6 +110,15 @@ describe('excelGenerator', () => {
             expect(wb).toBeDefined();
         });
 
+        it('should label the ESPP gain columns as "Gain from Purchase" in English and Czech', () => {
+            const wb = generate(makeInput());
+
+            expect(hasStringInSheet(wb, 'English fixed USD-CZK', 'Gain from Purchase (USD)')).toBe(true);
+            expect(hasStringInSheet(wb, 'English fixed USD-CZK', 'Gain from Purchase (CZK)')).toBe(true);
+            expect(hasStringInSheet(wb, 'Česky roční USD-CZK', 'Příjem z nákupu (USD)')).toBe(true);
+            expect(hasStringInSheet(wb, 'Česky roční USD-CZK', 'Příjem z nákupu (CZK)')).toBe(true);
+        });
+
         it('should handle all empty arrays', () => {
             const wb = generate(makeInput({ stocks: [], dividends: [], esppStocks: [] }));
             expect(wb).toBeDefined();
