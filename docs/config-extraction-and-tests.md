@@ -10,7 +10,7 @@
 
 Several values were hardcoded throughout the codebase:
 - Exchange rates (USD/CZK, EUR/CZK) were inline constants in `server.js`
-- ESPP discount percentage was hardcoded in `server.js`
+- ESPP discount percentage was hardcoded in `server.js` (later removed — see the note above; the ESPP benefit now comes from the Fidelity statement's `Gain from Purchase`)
 - Target year was hardcoded in `excelGenerator.js`
 
 This made yearly updates error-prone, requiring edits to multiple source files.
@@ -26,13 +26,13 @@ Extracted all configurable data into a single `config.json` file:
         "2024": { "usdCzk": 23.28, "eurCzk": 25.16 },
         "2023": { "usdCzk": "unknown", "eurCzk": "unknown" },
         "2022": { "usdCzk": "unknown", "eurCzk": "unknown" }
-    },
-    "esppDiscount": 10
+    }
 }
 ```
 
-- **`exchangeRates`** — Per-year exchange rates. Use `"unknown"` for years where the official rate is not yet published; the system treats unknown rates as `0` and warns the user.
-- **`esppDiscount`** — ESPP discount percentage (currently 10%).
+- **`exchangeRates`** — Per-year annual unified exchange rates (*jednotný kurz*, §38). Use `"unknown"` for years where the official rate is not yet published; the system treats unknown rates as `0` and warns the user.
+
+> **Note:** An `esppDiscount` field previously lived in this config to reconstruct the ESPP benefit from a nominal 10% discount. It has been **removed**. The ESPP employment benefit is now taken directly from the Fidelity quarterly statement's `Gain from Purchase` value and validated by `esppGainValidator.js` (see below). `config.test.js` asserts that `config.esppDiscount` is `undefined`.
 
 ### Updating for a New Year
 
@@ -55,6 +55,19 @@ Helper functions were extracted from `server.js` into a dedicated `serverHelpers
 | `getFoundYears(excelRaw)` | Scans all entries (stocks, dividends, ESPP) and returns sorted array of unique years found |
 | `getESPPCount(excelRaw, selectedYears)` | Counts ESPP entries matching the selected years |
 | `filterByYears(excelRaw, selectedYears)` | Filters all entry arrays to only include entries from selected years |
+
+---
+
+## ESPP Gain Validation
+
+`esppGainValidator.js` is a standalone module that enforces the strict source-data rule for Microsoft Fidelity ESPP purchases. It replaces the removed `esppDiscount` configuration.
+
+| Export | Purpose |
+|---|---|
+| `validateEsppGains(esppStocks)` | Requires every selected ESPP entry to carry an explicitly parsed, finite, non-negative `gainFromPurchase` (an explicit numeric `0` is allowed; missing/`NaN`/negative/non-numeric values are rejected). Throws an error with a stable code on invalid data. |
+| `INVALID_ESPP_GAIN` | Stable error `code` set on validation failures. `serverHelpers.js`'s `sendExcelGenerationError` (called from `server.js`) maps this code to HTTP 400 and returns the actionable message; unexpected generation errors remain HTTP 500. |
+
+The error message identifies the affected purchase by date (when available) and instructs the user to upload the quarterly Fidelity statement containing the `Employee Stock Purchase Summary`. There is no configured-percentage fallback and no silent zero fallback, because an estimated value could understate employment income.
 
 ---
 
@@ -84,8 +97,9 @@ npm test
 
 | Test File | What It Tests |
 |---|---|
-| `config.test.js` | Validates `config.json` structure (exchange rates format, required fields) |
+| `config.test.js` | Validates `config.json` structure (exchange rates format, required fields) and asserts that the removed `esppDiscount` field is absent |
 | `degiroTranslator.test.js` | Degiro report translation to common format |
+| `esppGainValidator.test.js` | ESPP `Gain from Purchase` validation, including explicit-zero acceptance, rejection of missing/invalid gains, and the stable `INVALID_ESPP_GAIN` error code |
 | `excelGenerator.test.js` | Excel workbook generation from translated data |
 | `fidelityTranslator.test.js` | Fidelity report translation (stocks, dividends, ESPP) |
 | `getExchangeRateForDay.test.js` | Daily exchange rate lookup utility |

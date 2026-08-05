@@ -44,6 +44,23 @@ Upload your Czech "Potvrzení o zdanitelných příjmech ze závislé činnosti"
 
 The COI is optional — without it, the report generates identically to before.
 
+## Microsoft ESPP (Fidelity)
+
+For Microsoft Employee Stock Purchase Plan (ESPP) purchases reported by Fidelity, upload the **quarterly** statement that contains the **`Employee Stock Purchase Summary`**. That section reports a per-purchase **`Gain from Purchase`** value, which the report requires to compute the ESPP employment benefit. The **annual** Fidelity summary does **not** contain `Gain from Purchase`, so it cannot be used to calculate the ESPP employment benefit — if only an annual summary is available, report generation fails with an actionable error asking for the quarterly statement.
+
+### Czech tax assumptions
+
+The generated workbook applies the assumptions below. This is calculation guidance, **not individualized tax advice** — consult a qualified tax adviser about your own situation.
+
+- **Taxable in the acquisition year.** The report treats the Microsoft ESPP benefit as employment income in the year the shares are acquired, because Microsoft does not support the Czech tax-deferral workflow for this use case. General deferred-taxation of employee shares is out of scope.
+- **`Gain from Purchase` is evidence, not a legal rule.** Under §6(3) of the Czech Income Taxes Act (Act No. 586/1992 Coll.), the taxable employment benefit is the shares' usual market value at acquisition minus the employee's consideration. Fidelity's `Gain from Purchase` is used as documentary evidence of that difference; it is not itself a broker-created legal definition.
+- **USD converted with the annual unified rate (§38).** USD amounts are converted to CZK using the configured annual unified exchange rate (*jednotný kurz*) under §38 of the Act, as published by the Financial Administration.
+- **Do not mix conversion methods.** Within a single tax year you must not mix the annual unified rate with the daily Czech National Bank (ČNB) rate; pick one method and apply it consistently across that year.
+
+Authoritative sources:
+- Income Taxes Act No. 586/1992 Coll. (consolidated wording): https://www.zakonyprolidi.cz/cs/1992-586
+- Financial Administration — annual unified exchange rates under §38 (*jednotný kurz*, Pokyn GFŘ-D-63): https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf
+
 ## Configuration
 
 All configurable values live in `config.json`:
@@ -53,12 +70,11 @@ All configurable values live in `config.json`:
     "exchangeRates": {
         "2025": { "usdCzk": 21.84, "eurCzk": 24.66 },
         "2024": { "usdCzk": 23.28, "eurCzk": 25.16 }
-    },
-    "esppDiscount": 10
+    }
 }
 ```
 
-**To add a new tax year**, add an entry to the `exchangeRates` object. Official rates are published by the Czech Financial Administration:
+**To add a new tax year**, add an entry to the `exchangeRates` object. These are the annual unified exchange rates (*jednotný kurz*) under §38, published by the Czech Financial Administration:
 https://www.financnisprava.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-63.pdf
 
 ## Testing
@@ -72,8 +88,9 @@ yarn test
 
 ```
 server.js                    — Express server, upload handling, report pipeline
-config.json                  — Exchange rates and ESPP discount configuration
+config.json                  — Exchange rates configuration
 serverHelpers.js             — Year detection, filtering, and ESPP counting
+esppGainValidator.js         — Validates required Fidelity ESPP "Gain from Purchase" data
 fidelityReportsParser.js     — Fidelity PDF parser (both pre-2025 & 2025+ formats)
 fidelityTranslator.js        — Fidelity → common format translator
 morganStanleyParser.js       — Morgan Stanley legacy PDF parser
