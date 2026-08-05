@@ -2,7 +2,34 @@ const { translateFidelityReports } = require('../fidelityTranslator');
 
 describe('fidelityTranslator', () => {
     describe('translateFidelityReports — yearly report shortcut', () => {
-        it('should use shortcut when single yearly report is provided', () => {
+        it('omits annual ESPP data when no purchases occurred while preserving stocks and dividends', () => {
+            const entries = [{
+                periodIsWholeYear: true,
+                period: 'Jan 1 - Dec 31',
+                stocks: { received: 5000, list: [] },
+                dividends: { received: 200, taxesPaid: 30, date: '12/15/2025' },
+                espp: { bought: 0, list: [] },
+            }];
+
+            const result = translateFidelityReports(entries);
+
+            expect(result.stocks).toStrictEqual([{
+                date: 'Jan 1 - Dec 31',
+                amount: 1,
+                pricePerUnit: 5000,
+                price: 5000,
+                source: 'Fidelity',
+            }]);
+            expect(result.dividends).toStrictEqual([{
+                date: 'Jan 1 - Dec 31',
+                amount: 200,
+                tax: 30,
+                source: 'Fidelity',
+            }]);
+            expect(result.esppStocks).toStrictEqual([]);
+        });
+
+        it('marks annual ESPP activity as missing per-purchase gain', () => {
             const entries = [{
                 periodIsWholeYear: true,
                 period: 'Jan 1 - Dec 31',
@@ -13,30 +40,14 @@ describe('fidelityTranslator', () => {
 
             const result = translateFidelityReports(entries);
 
-            expect(result.stocks).toHaveLength(1);
-            expect(result.stocks[0]).toEqual({
-                date: 'Jan 1 - Dec 31',
-                amount: 1,
-                pricePerUnit: 5000,
-                price: 5000,
-                source: 'Fidelity',
-            });
-            expect(result.dividends).toHaveLength(1);
-            expect(result.dividends[0]).toEqual({
-                date: 'Jan 1 - Dec 31',
-                amount: 200,
-                tax: 30,
-                source: 'Fidelity',
-            });
-            expect(result.esppStocks).toHaveLength(1);
-            expect(result.esppStocks[0]).toEqual({
+            expect(result.esppStocks).toStrictEqual([{
                 date: 'Jan 1 - Dec 31',
                 amount: 1,
                 pricePerUnit: 3000,
                 price: 3000,
-                gainFromPurchase: 0,
+                gainFromPurchase: undefined,
                 source: 'Fidelity',
-            });
+            }]);
         });
     });
 

@@ -25,6 +25,17 @@ const translateFidelityReports = entries => {
 
     if (containsYearlyReport && entries.length === 1) {
         const [ yearlyReport ] = entries;
+        const esppStocks = yearlyReport.espp.bought
+            ? [{
+                date: yearlyReport.period,
+                amount: 1,
+                pricePerUnit: yearlyReport.espp.bought,
+                price: yearlyReport.espp.bought,
+                gainFromPurchase: undefined,
+                source: 'Fidelity',
+            }]
+            : [];
+
         return {
             stocks: [{
                 date: yearlyReport.period,
@@ -39,14 +50,7 @@ const translateFidelityReports = entries => {
                 tax: yearlyReport.dividends.taxesPaid,
                 source: 'Fidelity',
             }],
-            esppStocks: [{
-                date: yearlyReport.period,
-                amount: 1,
-                pricePerUnit: yearlyReport.espp.bought,
-                price: yearlyReport.espp.bought,
-                gainFromPurchase: 0, // not available in yearly reports
-                source: 'Fidelity',
-            }]
+            esppStocks,
         };
     }
 
