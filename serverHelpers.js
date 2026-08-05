@@ -1,3 +1,5 @@
+const { INVALID_ESPP_GAIN } = require('./esppGainValidator');
+
 function getYearFromDate(dateStr) {
     const match = dateStr.match(/(\d{4})/);
     return match ? match[1] : null;
@@ -67,8 +69,11 @@ function filterByYears(excelRaw, selectedYears) {
 }
 
 function sendExcelGenerationError(res, error) {
-    const status = error.code === 'INVALID_ESPP_GAIN' ? 400 : 500;
-    return res.status(status).json({ error: error.message });
+    const status = error && error.code === INVALID_ESPP_GAIN ? 400 : 500;
+    const message = error
+        ? error.message
+        : 'Unexpected error generating Excel';
+    return res.status(status).json({ error: message });
 }
 
 module.exports = {

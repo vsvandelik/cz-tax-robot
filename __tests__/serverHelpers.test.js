@@ -4,6 +4,7 @@ const {
     filterByYears,
     sendExcelGenerationError,
 } = require('../serverHelpers');
+const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
 
 describe('serverHelpers', () => {
     describe('sendExcelGenerationError', () => {
@@ -18,7 +19,7 @@ describe('serverHelpers', () => {
 
         it('should return HTTP 400 for an invalid ESPP gain', () => {
             const res = createResponse();
-            const error = { code: 'INVALID_ESPP_GAIN', message: 'invalid gain' };
+            const error = { code: INVALID_ESPP_GAIN, message: 'invalid gain' };
 
             sendExcelGenerationError(res, error);
 
@@ -26,15 +27,30 @@ describe('serverHelpers', () => {
             expect(res.json).toHaveBeenCalledWith({ error: 'invalid gain' });
         });
 
-        it('should return HTTP 500 for an unexpected error', () => {
+        it('should return HTTP 500 for a different error code', () => {
             const res = createResponse();
             const error = new Error('unexpected');
+            error.code = 'DIFFERENT_ERROR';
 
             sendExcelGenerationError(res, error);
 
             expect(res.status).toHaveBeenCalledWith(500);
             expect(res.json).toHaveBeenCalledWith({ error: 'unexpected' });
         });
+
+        it.each([null, undefined])(
+            'should return a generic HTTP 500 response for %p',
+            error => {
+                const res = createResponse();
+
+                sendExcelGenerationError(res, error);
+
+                expect(res.status).toHaveBeenCalledWith(500);
+                expect(res.json).toHaveBeenCalledWith({
+                    error: 'Unexpected error generating Excel',
+                });
+            }
+        );
     });
 
     describe('getFoundYears', () => {
