@@ -1,0 +1,25 @@
+const INVALID_ESPP_GAIN = 'INVALID_ESPP_GAIN';
+
+function createInvalidEsppGainError(entry, index) {
+    const identifier = entry.date || `ESPP purchase ${index + 1}`;
+    const error = new Error(
+        `Missing or invalid Gain from Purchase for ${identifier}. ` +
+        'Upload the quarterly Fidelity statement containing the Employee Stock Purchase Summary.'
+    );
+    error.code = INVALID_ESPP_GAIN;
+    return error;
+}
+
+function validateEsppGains(esppStocks = []) {
+    esppStocks.forEach((entry, index) => {
+        const gain = entry.gainFromPurchase;
+        if (typeof gain !== 'number' || !Number.isFinite(gain) || gain < 0) {
+            throw createInvalidEsppGainError(entry, index);
+        }
+    });
+}
+
+module.exports = {
+    INVALID_ESPP_GAIN,
+    validateEsppGains,
+};
