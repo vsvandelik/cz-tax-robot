@@ -95,6 +95,10 @@ const translateFidelityReports = entries => {
                 price: i.amount,
                 gainFromPurchase: i.gainFromPurchase,
                 source: 'Fidelity',
+                // Carry the parser's malformed-data marker forward: year filtering must keep such
+                // an entry so validation can reject it instead of it silently disappearing when
+                // its fallback date names another year (or no year at all).
+                ...(i.invalidEsppData ? { invalidEsppData: true } : {}),
             }))
         ], []);
 

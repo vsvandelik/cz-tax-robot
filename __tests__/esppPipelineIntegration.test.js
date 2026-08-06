@@ -182,6 +182,70 @@ describe('ESPP pipeline integration — safety net for unreadable summaries', ()
     });
 });
 
+describe('ESPP pipeline integration — marked entries survive year filtering', () => {
+    const buildUnreadableSummaryLines = period => [
+        'Quarterly Brokerage Statement',
+        period,
+        'Total Securities Bought',
+        'unused',
+        '-500.00',
+        // The summary section is present but no purchase row can be read from it.
+        'Employee Stock Purchase Summary',
+        'Total Market Value',
+        '1,234.00',
+    ];
+
+    const expectRejectedByGenerator = (excelRaw, selectedYears) => {
+        const filtered = filterByYears(excelRaw, selectedYears);
+        expect(filtered.esppStocks).toHaveLength(1);
+        expect(filtered.esppStocks[0].invalidEsppData).toBe(true);
+
+        let thrown;
+        try {
+            generate(makeGeneratorInput(filtered));
+        } catch (error) {
+            thrown = error;
+        }
+
+        expect(thrown).toBeDefined();
+        expect(thrown.code).toBe(INVALID_ESPP_GAIN);
+        return thrown;
+    };
+
+    it('keeps a placeholder from a cross-year statement period when a later year is selected', () => {
+        // The placeholder date resolves to 2024 (the first year in the period) while the user
+        // selects 2025: without the marker the malformed entry would silently vanish and the
+        // workbook would understate ESPP income instead of failing.
+        const crossYearPeriod = 'December 1, 2024 - February 28, 2025';
+        const summary = extractMeaningfulInformation(buildUnreadableSummaryLines(crossYearPeriod));
+        const excelRaw = translateFidelityReports([summary]);
+
+        const thrown = expectRejectedByGenerator(excelRaw, ['2025']);
+        expect(thrown.message).toContain(`Unknown ESPP purchase (${crossYearPeriod})`);
+    });
+
+    it('keeps a placeholder whose statement period carries no year at all', () => {
+        const noYearPeriod = 'Quarterly Statement';
+        const summary = extractMeaningfulInformation(buildUnreadableSummaryLines(noYearPeriod));
+        const excelRaw = translateFidelityReports([summary]);
+
+        expect(getFoundYears(excelRaw)).not.toContain(YEAR);
+
+        const thrown = expectRejectedByGenerator(excelRaw, [YEAR]);
+        expect(thrown.message).toContain(`Unknown ESPP purchase (${noYearPeriod})`);
+    });
+
+    it('still drops a valid ESPP purchase from a non-selected year', () => {
+        const summary = extractMeaningfulInformation(buildStatementLines([VALID_BLOCK]));
+        const excelRaw = translateFidelityReports([summary]);
+
+        const filtered = filterByYears(excelRaw, ['2024']);
+
+        expect(filtered.esppStocks).toStrictEqual([]);
+        expect(() => generate(makeGeneratorInput(filtered))).not.toThrow();
+    });
+});
+
 describe('ESPP pipeline integration — annual absence vs malformed value', () => {
     const buildAnnualLines = (boughtLines) => [
         'YEAR-END INVESTMENT REPORT',

@@ -250,6 +250,35 @@ describe('fidelityTranslator', () => {
             });
         });
 
+        it('propagates the parser\'s invalidEsppData marker into esppStocks', () => {
+            const entries = [{
+                periodIsWholeYear: false,
+                stocks: { received: 0, list: [] },
+                dividends: { received: 0, taxesPaid: 0, date: '' },
+                espp: {
+                    bought: 500,
+                    list: [
+                        { date: '1/12/2025', quantity: 11.18, price: 12.35, amount: 138.07, gainFromPurchase: 15.23 },
+                        {
+                            date: 'Unknown ESPP purchase (January 1, 2025 - March 31, 2025)',
+                            quantity: undefined,
+                            price: undefined,
+                            amount: undefined,
+                            gainFromPurchase: undefined,
+                            invalidEsppData: true,
+                        },
+                    ]
+                },
+            }];
+
+            const result = translateFidelityReports(entries);
+
+            expect(result.esppStocks).toHaveLength(2);
+            // A valid purchase must not be marked, so it keeps filtering by year normally.
+            expect(result.esppStocks[0].invalidEsppData).toBeUndefined();
+            expect(result.esppStocks[1].invalidEsppData).toBe(true);
+        });
+
         it('should flatMap stocks from multiple quarterly entries', () => {
             const entries = [
                 {

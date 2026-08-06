@@ -338,6 +338,59 @@ describe('serverHelpers', () => {
             expect(result.esppStocks).toHaveLength(1);
         });
 
+        it('should retain ESPP entries marked invalidEsppData regardless of their year', () => {
+            const excelRaw = {
+                inputs: {},
+                stocks: [],
+                dividends: [],
+                esppStocks: [
+                    { date: '01-12-2024' },
+                    { date: 'Unknown ESPP purchase (December 1, 2024 - February 28, 2025)', invalidEsppData: true },
+                    { date: '01-12-2025' },
+                ],
+            };
+
+            const result = filterByYears(excelRaw, ['2025']);
+
+            // The marked entry must survive so validateEsppGains can reject it with an
+            // actionable error instead of the workbook silently omitting the purchase.
+            expect(result.esppStocks).toHaveLength(2);
+            expect(result.esppStocks[0].invalidEsppData).toBe(true);
+            expect(result.esppStocks[1].date).toBe('01-12-2025');
+        });
+
+        it('should retain a marked ESPP entry whose date carries no year at all', () => {
+            const excelRaw = {
+                inputs: {},
+                stocks: [],
+                dividends: [],
+                esppStocks: [
+                    { date: 'Unknown ESPP purchase (Quarterly Statement)', invalidEsppData: true },
+                ],
+            };
+
+            const result = filterByYears(excelRaw, ['2025']);
+
+            expect(result.esppStocks).toHaveLength(1);
+        });
+
+        it('should still filter valid ESPP entries by year when a marked entry is present', () => {
+            const excelRaw = {
+                inputs: {},
+                stocks: [],
+                dividends: [],
+                esppStocks: [
+                    { date: '01-12-2023', gainFromPurchase: 10 },
+                    { date: 'Unknown ESPP purchase (January 1, 2023 - March 31, 2023)', invalidEsppData: true },
+                ],
+            };
+
+            const result = filterByYears(excelRaw, ['2025']);
+
+            expect(result.esppStocks).toHaveLength(1);
+            expect(result.esppStocks[0].invalidEsppData).toBe(true);
+        });
+
         it('should keep entries for multiple selected years', () => {
             const excelRaw = {
                 inputs: {},

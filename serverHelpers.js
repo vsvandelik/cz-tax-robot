@@ -47,11 +47,23 @@ function filterByYears(excelRaw, selectedYears) {
             return selectedYears.includes(year);
         });
 
+    // ESPP entries the parser marked as malformed must survive year filtering: their fallback
+    // date carries the statement period, which can name a different year than the purchase (or no
+    // year at all). Dropping them here would turn an actionable INVALID_ESPP_GAIN error into a
+    // silently understated workbook. Valid entries keep filtering by year as usual.
+    const filterEsppEntries = entries =>
+        entries.filter(entry => {
+            if (entry && entry.invalidEsppData) {
+                return true;
+            }
+            return selectedYears.includes(getYearFromDate(entry.date));
+        });
+
     return {
         ...excelRaw,
         stocks: filterEntries(excelRaw.stocks),
         dividends: filterEntries(excelRaw.dividends),
-        esppStocks: filterEntries(excelRaw.esppStocks),
+        esppStocks: filterEsppEntries(excelRaw.esppStocks),
         coi: excelRaw.coi && selectedYears.includes(excelRaw.coi.year) ? excelRaw.coi : null,
         crypto: excelRaw.crypto ? {
             transactions: excelRaw.crypto.transactions.filter(t => {
