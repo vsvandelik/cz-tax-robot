@@ -19,29 +19,77 @@ const fs = require('fs');
 
 const { getLinesFromPdfAsync } = require('./utils');
 
+/**
+ * Extract the meaningful tax information (stock vests, dividends and ESPP purchases) from the raw,
+ * line-by-line text of a single Fidelity PDF report.
+ *
+ * Handles both the annual "YEAR-END INVESTMENT REPORT" layout and the quarterly brokerage
+ * statement layout. Monetary fields that are genuinely absent are kept as `undefined` (never
+ * collapsed to 0) so downstream translation/validation can distinguish "unavailable" from an
+ * explicit zero and reject incomplete ESPP data instead of silently emitting it.
+ *
+ * @param {string[]} fidelityReportLines The report's text content split into individual lines.
+ * @return {ReportSummary & { periodIsWholeYear?: boolean }} The extracted report summary.
+ */
 const extractMeaningfulInformation = fidelityReportLines => {
-    const tofloat = value => parseFloat(value.replace('$', '').replace(',', ''));
-    // Avoid producing -0 (e.g. from negating an explicit 0) so downstream strict equality
-    // checks (bought === 0) and equality assertions behave intuitively.
+    // Strip currency symbols and every thousands separator, and interpret Fidelity's
+    // parenthesized negatives ("(1,234.56)" === -1234.56). Returns NaN for anything non-numeric
+    // so lossy callers (nextFloat) can fall back to 0 while strict callers detect the failure.
+    const tofloat = value => {
+        if (value === undefined || value === null) {
+            return NaN;
+        }
+
+        let text = String(value).trim().replace(/\$/g, '').replace(/,/g, '');
+
+        let negative = false;
+        if (/^\(.*\)$/.test(text)) {
+            negative = true;
+            text = text.slice(1, -1);
+        }
+
+        const parsed = parseFloat(text);
+        return negative ? -parsed : parsed;
+    };
+
+    // Negate a numeric amount (Fidelity records cash outflows as negatives that we surface as
+    // positive income). Non-numeric inputs — e.g. `undefined` from a strict read of a missing
+    // field — pass through unchanged so "unavailable" stays distinct from zero. An explicit 0 is
+    // returned as +0 (never -0) so strict equality checks (bought === 0) and equality assertions
+    // behave intuitively.
     const negate = number => typeof number === 'number' ? (number === 0 ? 0 : -number) : number;
 
+    // Shared stub for a field/section that cannot be located. Kept as a single object so a
+    // missing lookup can be returned immediately without ever wrapping reads to the document head.
+    const missingLocation = {
+        exists: () => false,
+        next: () => undefined,
+        nextString: () => '',
+        nextFloat: () => 0,
+        // Strict read path: distinguishes a genuinely missing field from a parsed zero.
+        nextFloatStrict: () => undefined
+    };
+
     const getLocation = (field, section, delta = 0) => {
-        const offset = section 
-            ? fidelityReportLines.indexOf(section)
-            : delta || 0;
+        let offset;
+        if (section !== undefined) {
+            const sectionIndex = fidelityReportLines.indexOf(section);
+            // A named section that isn't present must resolve to the missing stub immediately.
+            // Falling back to the document head (offset 0) or a negative slice index would let
+            // reads wrap around and fabricate matches from unrelated lines.
+            if (sectionIndex < 0) {
+                return missingLocation;
+            }
+            offset = sectionIndex;
+        } else {
+            offset = delta || 0;
+        }
 
         const subArray = fidelityReportLines.slice(offset);
         const subArrayIndex = subArray.indexOf(field);
 
         if (subArrayIndex < 0) {
-            return {
-                exists: () => false,
-                next: () => undefined,
-                nextString: () => '',
-                nextFloat: () => 0,
-                // Strict read path: distinguishes a genuinely missing field from a parsed zero.
-                nextFloatStrict: () => undefined
-            };
+            return missingLocation;
         }
 
         return {
@@ -89,9 +137,15 @@ const extractMeaningfulInformation = fidelityReportLines => {
     // Fidelity removed the Core Account Cash Flow table from statements beginning in October 2023
     const oldForm = getLocation('Core Account and Credit Balance Cash Flow').exists()
             
-    const esppIncome = negate(getLocation('Total Securities Bought').nextFloat(2) || getLocation('Total Securities Bought').nextFloat(3));
+    const totalSecuritiesBought = getLocation('Total Securities Bought');
+    // Strict parse with a fallback offset (statement layouts vary): keep the value undefined when
+    // neither offset yields a number, so an unavailable amount stays distinct from a genuine zero.
+    const esppIncome = negate(totalSecuritiesBought.nextFloatStrict(2) ?? totalSecuritiesBought.nextFloatStrict(3));
     const specialStockVests = getLocation('Securities Transferred In').nextFloat(1);
-    const regularStockVests = getLocation('Other Activity In', 'Core Account and Credit Balance Cash Flow').nextFloat() - esppIncome;
+    // Use a safe zero purely for the internal stock-vest subtraction; reportSummary.espp.bought
+    // below keeps `esppIncome` (possibly undefined) so it stays distinguishable from 0.
+    const esppIncomeForVests = esppIncome === undefined ? 0 : esppIncome;
+    const regularStockVests = getLocation('Other Activity In', 'Core Account and Credit Balance Cash Flow').nextFloat() - esppIncomeForVests;
 
     const reportYear = fidelityReportLines[1].substr(-4);
     const reportSummary = {
@@ -113,24 +167,43 @@ const extractMeaningfulInformation = fidelityReportLines => {
 
     // Detect the summary by its own section/entry, not solely by a truthy cash-flow total, so a
     // present "Employee Stock Purchase Summary" is never silently skipped because "Total
-    // Securities Bought" failed to parse.
-    const esppPurchaseSummary = getLocation('Employee Purchase', 'Employee Stock Purchase Summary');
+    // Securities Bought" failed to parse. Parse EVERY "Employee Purchase" occurrence (mirroring
+    // the stock-vest loop below) so multiple purchases in one statement are not dropped.
+    let esppPurchase = getLocation('Employee Purchase', 'Employee Stock Purchase Summary');
 
-    if (esppPurchaseSummary.exists()) {
-        const { nextString, nextFloat, nextFloatStrict } = esppPurchaseSummary;
-        
-        const price = tofloat(nextString(2).replace('$', ''));
-        const quantity = nextFloat(4);
+    while (esppPurchase.exists()) {
+        const { nextString, nextFloatStrict } = esppPurchase;
+
+        const rawDate = nextString(1);
+        const date = typeof rawDate === 'string' ? rawDate.trim() : undefined;
+        // Strict reads for all required purchase fields: a missing/non-numeric value yields
+        // undefined instead of a lossy 0 or a thrown TypeError.
+        const price = nextFloatStrict(2);
+        const quantity = nextFloatStrict(4);
         // Strict parsing: a missing/non-numeric gain must stay undefined, never collapse to 0.
-        const gainFromPurchase = nextFloatStrict(5);
+        let gainFromPurchase = nextFloatStrict(5);
 
-        reportSummary.espp.list = [{
-            date: nextString(1).trim(),
-            amount: quantity * price,
+        const hasRequiredFields = !!date
+            && typeof price === 'number'
+            && typeof quantity === 'number';
+
+        // If any required field is missing/non-numeric, keep the entry but force the gain to
+        // undefined so validateEsppGains rejects it before workbook output — never throw or emit
+        // NaN, and never silently drop the purchase.
+        if (!hasRequiredFields) {
+            gainFromPurchase = undefined;
+        }
+
+        reportSummary.espp.list = reportSummary.espp.list || [];
+        reportSummary.espp.list.push({
+            date,
+            amount: hasRequiredFields ? quantity * price : undefined,
             quantity,
             price,
             gainFromPurchase
-        }];
+        });
+
+        esppPurchase = esppPurchase.next();
     }
     
     if (specialStockVests || regularStockVests || (!oldForm && getLocation('MICROSOFT CORP SHARES DEPOSITED').exists())) {
