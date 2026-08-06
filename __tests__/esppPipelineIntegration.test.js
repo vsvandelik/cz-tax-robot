@@ -129,6 +129,59 @@ describe('ESPP pipeline integration — undated malformed purchase', () => {
     });
 });
 
+describe('ESPP pipeline integration — safety net for unreadable summaries', () => {
+    const buildLinesWithoutRows = () => [
+        'Quarterly Brokerage Statement',
+        PERIOD,
+        'Total Securities Bought',
+        'unused',
+        '-500.00',
+        // The summary section is present but no purchase row can be read from it.
+        'Employee Stock Purchase Summary',
+        'Total Market Value',
+        '1,234.00',
+    ];
+
+    it('turns an unreadable Employee Stock Purchase Summary into an actionable 400-path error', () => {
+        const summary = extractMeaningfulInformation(buildLinesWithoutRows());
+
+        expect(summary.espp.list).toHaveLength(1);
+        expect(summary.espp.list[0].gainFromPurchase).toBeUndefined();
+
+        const excelRaw = translateFidelityReports([summary]);
+        const filtered = filterByYears(excelRaw, [YEAR]);
+        expect(filtered.esppStocks).toHaveLength(1);
+
+        let thrown;
+        try {
+            generate(makeGeneratorInput(filtered));
+        } catch (error) {
+            thrown = error;
+        }
+
+        expect(thrown).toBeDefined();
+        expect(thrown.code).toBe(INVALID_ESPP_GAIN);
+        expect(thrown.message).toContain(`Unknown ESPP purchase (${PERIOD})`);
+    });
+
+    it('keeps a quarterly statement with explicitly zero purchases free of ESPP entries', () => {
+        const summary = extractMeaningfulInformation([
+            'Quarterly Brokerage Statement',
+            PERIOD,
+            'Total Securities Bought',
+            'unused',
+            '0.00',
+        ]);
+
+        expect(summary.espp.list).toBeUndefined();
+
+        const excelRaw = translateFidelityReports([summary]);
+        expect(excelRaw.esppStocks).toStrictEqual([]);
+
+        expect(() => generate(makeGeneratorInput(filterByYears(excelRaw, [YEAR])))).not.toThrow();
+    });
+});
+
 describe('ESPP pipeline integration — annual absence vs malformed value', () => {
     const buildAnnualLines = (boughtLines) => [
         'YEAR-END INVESTMENT REPORT',
