@@ -13,6 +13,12 @@ const normalizeDate = dateAsString => {
             return `${padded(month)}-${padded(date)}-${year}`;
         } else {
             const d = new Date(dateAsString);
+            // Non-date identifiers (e.g. the parser's "Unknown ESPP purchase (...)" fallback for a
+            // purchase with no usable date) must pass through unchanged. Emitting "NaN-NaN-NaN"
+            // would destroy the year information downstream year detection depends on.
+            if (Number.isNaN(d.getTime())) {
+                return dateAsString;
+            }
             return `${padded(d.getMonth()+1)}-${padded(d.getDate())}-${d.getFullYear()}`
         }
     } catch (_) {

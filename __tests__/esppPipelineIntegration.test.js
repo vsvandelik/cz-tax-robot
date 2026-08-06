@@ -1,0 +1,165 @@
+const { extractMeaningfulInformation } = require('../fidelityReportsParser');
+const { translateFidelityReports } = require('../fidelityTranslator');
+const { getFoundYears, filterByYears, getESPPCount } = require('../serverHelpers');
+const { generate } = require('../excelGenerator');
+const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
+
+// Full pipeline coverage: parser -> translator -> serverHelpers (getFoundYears/filterByYears)
+// -> excelGenerator. A malformed ESPP purchase must never crash or be dropped anywhere along
+// the way; it has to arrive at validateEsppGains so the API can return the actionable 400.
+
+const YEAR = '2025';
+const PERIOD = 'January 1, 2025 - March 31, 2025';
+
+const VALID_BLOCK = [
+    'Employee Purchase',
+    '01/12/2025',
+    '$12.3500',
+    'PLAN INFO',
+    '11.180',
+    '$15.23',
+];
+
+// Same layout, but the date line is blank — the only defect in this block.
+const UNDATED_BLOCK = [
+    'Employee Purchase',
+    '',
+    '$13.0000',
+    'PLAN INFO',
+    '10.000',
+    '$20.00',
+];
+
+const buildStatementLines = (blocks) => [
+    'Quarterly Brokerage Statement',
+    PERIOD,
+    'Core Account and Credit Balance Cash Flow',
+    'Other Activity In',
+    '500.00',
+    'Total Securities Bought',
+    'unused',
+    '-500.00',
+    'Employee Stock Purchase Summary',
+    ...blocks.flat(),
+];
+
+const makeGeneratorInput = (excelRaw) => ({
+    inputs: {
+        exchangeRatesForYears: { [YEAR]: { usdCzk: 21.84, eurCzk: 24.66 } },
+        getExchangeRateForDay: () => 22.0,
+    },
+    stocks: excelRaw.stocks,
+    dividends: excelRaw.dividends,
+    esppStocks: excelRaw.esppStocks,
+});
+
+describe('ESPP pipeline integration — undated malformed purchase', () => {
+    const runPipeline = () => {
+        const summary = extractMeaningfulInformation(buildStatementLines([VALID_BLOCK, UNDATED_BLOCK]));
+        const excelRaw = translateFidelityReports([summary]);
+        return { summary, excelRaw };
+    };
+
+    it('keeps both purchases through the parser with a stable fallback date', () => {
+        const { summary } = runPipeline();
+
+        expect(summary.espp.list).toHaveLength(2);
+        expect(summary.espp.list[0]).toMatchObject({
+            date: '01/12/2025',
+            gainFromPurchase: 15.23,
+        });
+        expect(summary.espp.list[1].date).toBe(`Unknown ESPP purchase (${PERIOD})`);
+        expect(summary.espp.list[1].gainFromPurchase).toBeUndefined();
+        expect(summary.espp.list[1].amount).toBeUndefined();
+    });
+
+    it('survives the translator without producing a NaN date', () => {
+        const { excelRaw } = runPipeline();
+
+        expect(excelRaw.esppStocks).toHaveLength(2);
+        expect(excelRaw.esppStocks[0].date).toBe('01-12-2025');
+        expect(excelRaw.esppStocks[1].date).toBe(`Unknown ESPP purchase (${PERIOD})`);
+        expect(excelRaw.esppStocks[1].date).not.toContain('NaN');
+    });
+
+    it('survives getFoundYears / filterByYears / getESPPCount without throwing', () => {
+        const { excelRaw } = runPipeline();
+
+        let years;
+        expect(() => { years = getFoundYears(excelRaw); }).not.toThrow();
+        expect(years).toContain(YEAR);
+
+        let filtered;
+        expect(() => { filtered = filterByYears(excelRaw, [YEAR]); }).not.toThrow();
+        // The malformed entry must be retained, not silently filtered away.
+        expect(filtered.esppStocks).toHaveLength(2);
+        expect(getESPPCount(excelRaw, [YEAR])).toBe(2);
+    });
+
+    it('reaches generate() and throws the actionable INVALID_ESPP_GAIN 400-path error', () => {
+        const { excelRaw } = runPipeline();
+        const filtered = filterByYears(excelRaw, [YEAR]);
+
+        let thrown;
+        try {
+            generate(makeGeneratorInput(filtered));
+        } catch (error) {
+            thrown = error;
+        }
+
+        expect(thrown).toBeDefined();
+        expect(thrown.code).toBe(INVALID_ESPP_GAIN);
+        expect(thrown.message).toContain(`Unknown ESPP purchase (${PERIOD})`);
+        expect(thrown.message).toContain('Employee Stock Purchase Summary');
+    });
+
+    it('does not throw inside the Array.sort comparator when the gain is available', () => {
+        const { excelRaw } = runPipeline();
+        const filtered = filterByYears(excelRaw, [YEAR]);
+        // Same odd fallback date, but a valid gain: generation (including the date sort of a
+        // mixed valid/fallback list) must complete instead of throwing a TypeError.
+        filtered.esppStocks[1].gainFromPurchase = 20;
+        filtered.esppStocks[1].amount = 10;
+        filtered.esppStocks[1].pricePerUnit = 13;
+        filtered.esppStocks[1].price = 130;
+
+        let wb;
+        expect(() => { wb = generate(makeGeneratorInput(filtered)); }).not.toThrow();
+        expect(wb).toBeDefined();
+    });
+});
+
+describe('ESPP pipeline integration — annual absence vs malformed value', () => {
+    const buildAnnualLines = (boughtLines) => [
+        'YEAR-END INVESTMENT REPORT',
+        'January 1, 2025 - December 31, 2025',
+        'Total Investment Activity',
+        '1000.00',
+        'Dividends',
+        '200.00',
+        'Taxes Withheld',
+        '30.00',
+        ...boughtLines,
+    ];
+
+    it('treats a completely absent "Securities Bought" label as no ESPP activity', () => {
+        const summary = extractMeaningfulInformation(buildAnnualLines([]));
+        expect(summary.espp.bought).toBe(0);
+
+        const excelRaw = translateFidelityReports([summary]);
+        expect(excelRaw.esppStocks).toStrictEqual([]);
+
+        expect(() => generate(makeGeneratorInput(excelRaw))).not.toThrow();
+    });
+
+    it('keeps a present-but-unparseable "Securities Bought" value rejectable', () => {
+        const summary = extractMeaningfulInformation(buildAnnualLines(['Securities Bought', 'N/A']));
+        expect(summary.espp.bought).toBeUndefined();
+
+        const excelRaw = translateFidelityReports([summary]);
+        expect(excelRaw.esppStocks).toHaveLength(1);
+
+        expect(() => generate(makeGeneratorInput(excelRaw)))
+            .toThrow(expect.objectContaining({ code: INVALID_ESPP_GAIN }));
+    });
+});

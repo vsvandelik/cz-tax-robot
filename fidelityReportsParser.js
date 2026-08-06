@@ -24,17 +24,31 @@ const { getLinesFromPdfAsync } = require('./utils');
  * line-by-line text of a single Fidelity PDF report.
  *
  * Handles both the annual "YEAR-END INVESTMENT REPORT" layout and the quarterly brokerage
- * statement layout. Monetary fields that are genuinely absent are kept as `undefined` (never
- * collapsed to 0) so downstream translation/validation can distinguish "unavailable" from an
- * explicit zero and reject incomplete ESPP data instead of silently emitting it.
+ * statement layout. Monetary fields whose label is present but whose value is missing/non-numeric
+ * are kept as `undefined` (never collapsed to 0) so downstream translation/validation can
+ * distinguish "unavailable" from an explicit zero and reject incomplete ESPP data instead of
+ * silently emitting it. A label that is absent altogether from a year-end report documents an
+ * account without that activity and is reported as a genuine 0.
+ *
+ * Quarterly "Employee Purchase" blocks are read as contiguous fixed-size blocks starting at the
+ * "Employee Stock Purchase Summary" section, so unrelated occurrences of the same label elsewhere
+ * in the statement are never absorbed. A block without a usable date is still emitted, under a
+ * stable `Unknown ESPP purchase (<period>)` identifier and with an undefined gain, so it reaches
+ * validation instead of being dropped or crashing date handling.
  *
  * @param {string[]} fidelityReportLines The report's text content split into individual lines.
  * @return {ReportSummary & { periodIsWholeYear?: boolean }} The extracted report summary.
  */
 const extractMeaningfulInformation = fidelityReportLines => {
+    // Matches a complete numeric literal only: optional sign, then digits with an optional
+    // fractional part or a leading-dot decimal. Anchoring both ends is what makes parsing strict —
+    // parseFloat alone would happily accept trailing junk such as "12abc" or "1,234.56 USD".
+    const NUMERIC_LITERAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
     // Strip currency symbols and every thousands separator, and interpret Fidelity's
-    // parenthesized negatives ("(1,234.56)" === -1234.56). Returns NaN for anything non-numeric
-    // so lossy callers (nextFloat) can fall back to 0 while strict callers detect the failure.
+    // parenthesized negatives ("(1,234.56)" === -1234.56). Returns NaN for anything that is not a
+    // complete numeric literal, so lossy callers (nextFloat) can fall back to 0 while strict
+    // callers detect the failure.
     const tofloat = value => {
         if (value === undefined || value === null) {
             return NaN;
@@ -45,11 +59,30 @@ const extractMeaningfulInformation = fidelityReportLines => {
         let negative = false;
         if (/^\(.*\)$/.test(text)) {
             negative = true;
-            text = text.slice(1, -1);
+            text = text.slice(1, -1).trim();
+        }
+
+        if (!NUMERIC_LITERAL.test(text)) {
+            return NaN;
         }
 
         const parsed = parseFloat(text);
         return negative ? -parsed : parsed;
+    };
+
+    // Round to two decimals through the same string round-trip used by the stock-vest path so
+    // derived amounts never leak IEEE-754 noise (11.18 * 12.35 === 138.07299999999998).
+    const roundToCents = number => tofloat(number.toFixed(2));
+
+    // Absolute-index strict read: returns undefined for an out-of-bounds or non-numeric line
+    // instead of collapsing it to 0.
+    const readFloatStrictAt = index => {
+        const raw = fidelityReportLines[index];
+        if (raw === undefined) {
+            return undefined;
+        }
+        const parsed = tofloat(raw);
+        return Number.isNaN(parsed) ? undefined : parsed;
     };
 
     // Negate a numeric amount (Fidelity records cash outflows as negatives that we surface as
@@ -100,20 +133,14 @@ const extractMeaningfulInformation = fidelityReportLines => {
             // Strict read path: returns undefined for a missing or non-numeric value instead of
             // silently collapsing it to 0. Callers that must not confuse "unavailable" with
             // "explicitly zero" (e.g. ESPP gain/bought amounts) should use this instead of nextFloat.
-            nextFloatStrict: (n = 1) => {
-                const raw = fidelityReportLines[offset + subArrayIndex + n];
-                if (raw === undefined) {
-                    return undefined;
-                }
-                const parsed = tofloat(raw);
-                return Number.isNaN(parsed) ? undefined : parsed;
-            },
+            nextFloatStrict: (n = 1) => readFloatStrictAt(offset + subArrayIndex + n),
         };
     }
         
     if (fidelityReportLines[0].indexOf('YEAR-END INVESTMENT REPORT') >= 0) {
         const dividendsAndStockIncome = getLocation('Total Investment Activity').nextFloat();
         const dividendsIncome = getLocation('Dividends').nextFloat();
+        const securitiesBought = getLocation('Securities Bought');
 
         // this is a yearly report
         return {
@@ -127,9 +154,13 @@ const extractMeaningfulInformation = fidelityReportLines => {
                 taxesPaid: negate(getLocation('Taxes Withheld').nextFloat())
             },
             espp: {
-                // Strict parsing: a missing/non-numeric "Securities Bought" value must stay
-                // undefined so it is not confused with a genuine zero (no ESPP purchases).
-                bought: negate(getLocation('Securities Bought').nextFloatStrict())
+                // A year-end report that never mentions "Securities Bought" documents an account
+                // without ESPP activity, so a hard 0 is correct. When the label IS present but its
+                // value is missing/non-numeric, strict parsing keeps it undefined so it is not
+                // confused with a genuine zero and strict validation can reject it.
+                bought: securitiesBought.exists()
+                    ? negate(securitiesBought.nextFloatStrict())
+                    : 0
             }
         }
     }
@@ -138,9 +169,19 @@ const extractMeaningfulInformation = fidelityReportLines => {
     const oldForm = getLocation('Core Account and Credit Balance Cash Flow').exists()
             
     const totalSecuritiesBought = getLocation('Total Securities Bought');
-    // Strict parse with a fallback offset (statement layouts vary): keep the value undefined when
-    // neither offset yields a number, so an unavailable amount stays distinct from a genuine zero.
-    const esppIncome = negate(totalSecuritiesBought.nextFloatStrict(2) ?? totalSecuritiesBought.nextFloatStrict(3));
+    // Statement layouts vary: the amount normally sits at offset 2, but some layouts place a zero
+    // placeholder there and the real amount at offset 3. Preserve that fall-through while keeping
+    // "unavailable" distinct from "explicitly zero":
+    //   - offset 2 non-zero          -> use it (offset 3 is never consulted)
+    //   - offset 2 zero, offset 3 ok -> use offset 3
+    //   - offset 2 zero, offset 3 NA -> keep zero
+    //   - both unavailable           -> keep undefined
+    const boughtAtOffset2 = totalSecuritiesBought.nextFloatStrict(2);
+    const boughtAtOffset3 = totalSecuritiesBought.nextFloatStrict(3);
+    const rawEsppIncome = boughtAtOffset2 === undefined || boughtAtOffset2 === 0
+        ? (boughtAtOffset3 !== undefined ? boughtAtOffset3 : boughtAtOffset2)
+        : boughtAtOffset2;
+    const esppIncome = negate(rawEsppIncome);
     const specialStockVests = getLocation('Securities Transferred In').nextFloat(1);
     // Use a safe zero purely for the internal stock-vest subtraction; reportSummary.espp.bought
     // below keeps `esppIncome` (possibly undefined) so it stays distinguishable from 0.
@@ -167,21 +208,27 @@ const extractMeaningfulInformation = fidelityReportLines => {
 
     // Detect the summary by its own section/entry, not solely by a truthy cash-flow total, so a
     // present "Employee Stock Purchase Summary" is never silently skipped because "Total
-    // Securities Bought" failed to parse. Parse EVERY "Employee Purchase" occurrence (mirroring
-    // the stock-vest loop below) so multiple purchases in one statement are not dropped.
-    let esppPurchase = getLocation('Employee Purchase', 'Employee Stock Purchase Summary');
+    // Securities Bought" failed to parse. Every purchase is laid out as a fixed-size block, so
+    // scanning walks contiguous blocks from the first one instead of searching the whole document:
+    // an unbounded search would happily absorb an unrelated "Employee Purchase" line printed in a
+    // later section (e.g. the transaction detail table).
+    const ESPP_BLOCK_LENGTH = 6;
+    const ESPP_PURCHASE_LABEL = 'Employee Purchase';
+    const esppSummaryIndex = fidelityReportLines.indexOf('Employee Stock Purchase Summary');
+    const firstPurchaseOffset = esppSummaryIndex < 0
+        ? -1
+        : fidelityReportLines.slice(esppSummaryIndex).indexOf(ESPP_PURCHASE_LABEL);
+    let purchaseIndex = firstPurchaseOffset < 0 ? -1 : esppSummaryIndex + firstPurchaseOffset;
 
-    while (esppPurchase.exists()) {
-        const { nextString, nextFloatStrict } = esppPurchase;
-
-        const rawDate = nextString(1);
+    while (purchaseIndex >= 0) {
+        const rawDate = fidelityReportLines[purchaseIndex + 1];
         const date = typeof rawDate === 'string' ? rawDate.trim() : undefined;
         // Strict reads for all required purchase fields: a missing/non-numeric value yields
         // undefined instead of a lossy 0 or a thrown TypeError.
-        const price = nextFloatStrict(2);
-        const quantity = nextFloatStrict(4);
+        const price = readFloatStrictAt(purchaseIndex + 2);
+        const quantity = readFloatStrictAt(purchaseIndex + 4);
         // Strict parsing: a missing/non-numeric gain must stay undefined, never collapse to 0.
-        let gainFromPurchase = nextFloatStrict(5);
+        let gainFromPurchase = readFloatStrictAt(purchaseIndex + 5);
 
         const hasRequiredFields = !!date
             && typeof price === 'number'
@@ -196,14 +243,21 @@ const extractMeaningfulInformation = fidelityReportLines => {
 
         reportSummary.espp.list = reportSummary.espp.list || [];
         reportSummary.espp.list.push({
-            date,
-            amount: hasRequiredFields ? quantity * price : undefined,
+            // A purchase without a usable date still has to reach validation, so it gets a stable
+            // period-bearing identifier. Downstream year detection (getFoundYears/filterByYears)
+            // and the error message both rely on this being a non-empty string.
+            date: date || `Unknown ESPP purchase (${fidelityReportLines[1]})`,
+            amount: hasRequiredFields ? roundToCents(quantity * price) : undefined,
             quantity,
             price,
             gainFromPurchase
         });
 
-        esppPurchase = esppPurchase.next();
+        // Continue only while the next expected block position is another purchase block.
+        const nextPurchaseIndex = purchaseIndex + ESPP_BLOCK_LENGTH;
+        purchaseIndex = fidelityReportLines[nextPurchaseIndex] === ESPP_PURCHASE_LABEL
+            ? nextPurchaseIndex
+            : -1;
     }
     
     if (specialStockVests || regularStockVests || (!oldForm && getLocation('MICROSOFT CORP SHARES DEPOSITED').exists())) {

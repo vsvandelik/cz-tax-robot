@@ -74,6 +74,57 @@ describe('fidelityTranslator', () => {
         });
     });
 
+    describe('translateFidelityReports — annual absence vs malformed value', () => {
+        const makeAnnual = bought => ([{
+            periodIsWholeYear: true,
+            period: 'January 1, 2025 - December 31, 2025',
+            stocks: { received: 5000, list: [] },
+            dividends: { received: 200, taxesPaid: 30, date: '12/15/2025' },
+            espp: { bought },
+        }]);
+
+        it('emits no ESPP entries when the parser reported an absent label as 0', () => {
+            expect(translateFidelityReports(makeAnnual(0)).esppStocks).toStrictEqual([]);
+        });
+
+        it('emits a rejectable ESPP entry when the parser reported an unavailable value', () => {
+            const [entry] = translateFidelityReports(makeAnnual(undefined)).esppStocks;
+
+            expect(entry).toBeDefined();
+            expect(entry.gainFromPurchase).toBeUndefined();
+        });
+    });
+
+    describe('normalizeDate — non-date identifiers', () => {
+        it('passes an "Unknown ESPP purchase" fallback identifier through unchanged', () => {
+            const fallback = 'Unknown ESPP purchase (January 1, 2025 - March 31, 2025)';
+            const entries = [{
+                periodIsWholeYear: false,
+                stocks: { received: 0, list: [] },
+                dividends: { received: 0, taxesPaid: 0, date: '' },
+                espp: {
+                    bought: undefined,
+                    list: [{ date: fallback, quantity: undefined, price: undefined, amount: undefined, gainFromPurchase: undefined }],
+                },
+            }];
+
+            expect(translateFidelityReports(entries).esppStocks[0].date).toBe(fallback);
+        });
+
+        it('returns an unparseable date string unchanged instead of "NaN-NaN-NaN"', () => {
+            const entries = [{
+                periodIsWholeYear: false,
+                stocks: { received: 0, list: [] },
+                dividends: { received: 0, taxesPaid: 0, date: '' },
+                espp: {
+                    bought: undefined,
+                    list: [{ date: 'Unknown ESPP purchase (2025)', quantity: 1, price: 1, amount: 1, gainFromPurchase: undefined }],
+                },
+            }];
+
+            expect(translateFidelityReports(entries).esppStocks[0].date).toBe('Unknown ESPP purchase (2025)');
+        });
+    });
     describe('translateFidelityReports — quarterly reports', () => {
         it('should filter out yearly reports when mixed with quarterly ones', () => {
             const entries = [
