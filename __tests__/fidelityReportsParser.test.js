@@ -235,6 +235,68 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             expect(result.espp.list).toHaveLength(1);
             expect(result.espp.list[0].date).toBe('01/12/2025');
         });
+
+        it('does not fabricate a lot from a distant "Employee Purchase" when the summary has no rows', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Core Account and Credit Balance Cash Flow',
+                'Other Activity In',
+                '500.00',
+                'Total Securities Bought',
+                'unused',
+                '-500.00',
+                // The summary section is present but lists no purchase rows.
+                'Employee Stock Purchase Summary',
+                'Total Market Value',
+                '1,234.00',
+                'Account Activity - Securities Bought and Sold',
+                'Settlement Date',
+                'Symbol',
+                'Description',
+                'Quantity',
+                'Price',
+                'Amount',
+                'Transaction Type',
+                'Reference',
+                'Employee Purchase',
+                '02/12/2025',
+                '$13.0000',
+                'PLAN INFO',
+                '10.000',
+                '$20.00',
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toBeUndefined();
+        });
+
+        it('still finds the first purchase behind the summary column headers', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Core Account and Credit Balance Cash Flow',
+                'Other Activity In',
+                '500.00',
+                'Total Securities Bought',
+                'unused',
+                '-500.00',
+                'Employee Stock Purchase Summary',
+                'Transaction Type',
+                'Purchase Date',
+                'Purchase Price',
+                'Plan Info',
+                'Shares Purchased',
+                'Gain from Purchase',
+                ...buildPurchaseBlock(),
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
+        });
     });
 
     describe('quarterly "Total Securities Bought" - offset fallback semantics', () => {

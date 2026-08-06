@@ -172,10 +172,10 @@ const extractMeaningfulInformation = fidelityReportLines => {
     // Statement layouts vary: the amount normally sits at offset 2, but some layouts place a zero
     // placeholder there and the real amount at offset 3. Preserve that fall-through while keeping
     // "unavailable" distinct from "explicitly zero":
-    //   - offset 2 non-zero          -> use it (offset 3 is never consulted)
-    //   - offset 2 zero, offset 3 ok -> use offset 3
-    //   - offset 2 zero, offset 3 NA -> keep zero
-    //   - both unavailable           -> keep undefined
+    //   - offset 2 non-zero               -> use offset 2
+    //   - offset 2 zero/NA, offset 3 ok   -> use offset 3
+    //   - offset 2 zero, offset 3 NA      -> keep zero
+    //   - offset 2 NA, offset 3 NA        -> keep undefined
     const boughtAtOffset2 = totalSecuritiesBought.nextFloatStrict(2);
     const boughtAtOffset3 = totalSecuritiesBought.nextFloatStrict(3);
     const rawEsppIncome = boughtAtOffset2 === undefined || boughtAtOffset2 === 0
@@ -214,10 +214,17 @@ const extractMeaningfulInformation = fidelityReportLines => {
     // later section (e.g. the transaction detail table).
     const ESPP_BLOCK_LENGTH = 6;
     const ESPP_PURCHASE_LABEL = 'Employee Purchase';
+    // The first purchase row follows the section heading directly, at most behind the summary's
+    // column-header row. Bounding the search to that header window stops a summary section that
+    // lists no purchase rows from reaching forward and fabricating a lot out of an unrelated
+    // "Employee Purchase" line printed further down the statement.
+    const ESPP_HEADER_WINDOW = 12;
     const esppSummaryIndex = fidelityReportLines.indexOf('Employee Stock Purchase Summary');
     const firstPurchaseOffset = esppSummaryIndex < 0
         ? -1
-        : fidelityReportLines.slice(esppSummaryIndex).indexOf(ESPP_PURCHASE_LABEL);
+        : fidelityReportLines
+            .slice(esppSummaryIndex, esppSummaryIndex + ESPP_HEADER_WINDOW)
+            .indexOf(ESPP_PURCHASE_LABEL);
     let purchaseIndex = firstPurchaseOffset < 0 ? -1 : esppSummaryIndex + firstPurchaseOffset;
 
     while (purchaseIndex >= 0) {
