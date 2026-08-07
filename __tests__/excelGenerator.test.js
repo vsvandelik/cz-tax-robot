@@ -716,40 +716,40 @@ describe('excelGenerator', () => {
             expect(sheetNames).toContain('Pokyny k daňovému přiznání');
         });
 
-        // ── §38 conversion method note & GFŘ year source references ─────────
+        // ── § 38 conversion method note & GFŘ year source references ─────────
 
-        const EN_METHOD_NOTE = 'This workbook converts USD/EUR amounts using the annual unified exchange rate (jednotný kurz) under §38 of the Czech Income Taxes Act. Do not mix it with daily Czech National Bank (ČNB) rates within the same tax year.';
-        const CZ_METHOD_NOTE = 'Tento sešit přepočítává částky v USD/EUR pomocí ročního jednotného kurzu (jednotný kurz) podle §38 zákona o daních z příjmů. V rámci jednoho zdaňovacího období jej nekombinujte s denními kurzy ČNB.';
+        const EN_METHOD_NOTE = 'For taxpayers who do not keep accounting, this workbook converts USD/EUR amounts for every tax year with a configured non-zero rate using that year\'s annual unified exchange rate (jednotný kurz) under § 38 of the Czech Income Taxes Act. Within such a tax year, do not mix it with daily Czech National Bank (ČNB) rates.';
+        const CZ_METHOD_NOTE = 'Pro poplatníky, kteří nevedou účetnictví, tento sešit přepočítává částky v USD/EUR za každé zdaňovací období s nastaveným nenulovým kurzem ročním jednotným kurzem podle § 38 zákona o daních z příjmů. V rámci takového zdaňovacího období jej nekombinujte s denními kurzy ČNB.';
 
-        it('should state the §38 annual unified exchange rate method in EN and warn against mixing daily ČNB rates', () => {
+        /** Input whose entry dates all fall in `year`, converted with that year's rates. */
+        const makeInputForYear = (year, rates) => makeInput({
+            inputs: { exchangeRatesForYears: { [year]: rates } },
+            stocks: [{ date: `03-15-${year}`, amount: 10, pricePerUnit: 150, price: 1500, source: 'Fidelity' }],
+            dividends: [{ date: `06-15-${year}`, amount: 85, tax: 12.75, source: 'Fidelity' }],
+            esppStocks: [{ date: `01-12-${year}`, amount: 11, pricePerUnit: 12, price: 132, gainFromPurchase: 14.67, source: 'Fidelity' }],
+        });
+
+        it('should state the § 38 annual unified exchange rate method in EN and warn against mixing daily ČNB rates', () => {
             const wb = generate(makeInput());
             expect(hasStringInSheet(wb, 'Tax Form Instructions', EN_METHOD_NOTE)).toBe(true);
         });
 
-        it('should state the §38 annual unified exchange rate method in CZ and warn against mixing daily ČNB rates', () => {
+        it('should state the § 38 annual unified exchange rate method in CZ and warn against mixing daily ČNB rates', () => {
             const wb = generate(makeInput());
             expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', CZ_METHOD_NOTE)).toBe(true);
         });
 
         it('should cite Pokyn GFŘ-D-66 for tax year 2024 in EN and CZ instructions', () => {
-            const wb = generate(makeInput({
-                inputs: {
-                    exchangeRatesForYears: {
-                        '2024': { usdCzk: 23.28, eurCzk: 25.16 },
-                    },
-                },
+            const wb = generate(makeInputForYear('2024', {
+                usdCzk: 23.28, eurCzk: 25.16, gfrInstruction: 'Pokyn GFŘ-D-66',
             }));
             expect(hasStringInSheet(wb, 'Tax Form Instructions', '2024: Pokyn GFŘ-D-66')).toBe(true);
             expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2024: Pokyn GFŘ-D-66')).toBe(true);
         });
 
         it('should cite Pokyn GFŘ-D-75 for tax year 2025 in EN and CZ instructions', () => {
-            const wb = generate(makeInput({
-                inputs: {
-                    exchangeRatesForYears: {
-                        '2025': { usdCzk: 21.84, eurCzk: 24.66 },
-                    },
-                },
+            const wb = generate(makeInputForYear('2025', {
+                usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75',
             }));
             expect(hasStringInSheet(wb, 'Tax Form Instructions', '2025: Pokyn GFŘ-D-75')).toBe(true);
             expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2025: Pokyn GFŘ-D-75')).toBe(true);
@@ -759,26 +759,125 @@ describe('excelGenerator', () => {
             const wb = generate(makeInput({
                 inputs: {
                     exchangeRatesForYears: {
-                        '2024': { usdCzk: 23.28, eurCzk: 25.16 },
-                        '2025': { usdCzk: 21.84, eurCzk: 24.66 },
+                        '2024': { usdCzk: 23.28, eurCzk: 25.16, gfrInstruction: 'Pokyn GFŘ-D-66' },
+                        '2025': { usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75' },
                     },
                 },
+                stocks: [
+                    { date: '03-15-2024', amount: 10, pricePerUnit: 150, price: 1500, source: 'Fidelity' },
+                    { date: '03-17-2025', amount: 8, pricePerUnit: 160, price: 1280, source: 'Fidelity' },
+                ],
+                dividends: [
+                    { date: '06-15-2024', amount: 85, tax: 12.75, source: 'Fidelity' },
+                    { date: '06-16-2025', amount: 90, tax: 13.5, source: 'Fidelity' },
+                ],
+                esppStocks: [
+                    { date: '01-12-2024', amount: 11, pricePerUnit: 12, price: 132, gainFromPurchase: 14.67, source: 'Fidelity' },
+                ],
             }));
             expect(hasStringInSheet(wb, 'Tax Form Instructions', '2024: Pokyn GFŘ-D-66')).toBe(true);
             expect(hasStringInSheet(wb, 'Tax Form Instructions', '2025: Pokyn GFŘ-D-75')).toBe(true);
         });
 
-        it('should not claim Pokyn GFŘ-D-75 for an unmapped year like 2026, and instead flag it for update', () => {
+        // A year whose rates are configured but whose instruction was never recorded must not
+        // borrow another year's instruction number: GFŘ issues a new one for every tax year.
+        it('should tell the user to verify the unified rate for a non-zero year without a recorded instruction', () => {
+            const wb = generate(makeInputForYear('2026', { usdCzk: 22.0, eurCzk: 25.0 }));
+
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: Pokyn GFŘ-D-75')).toBe(false);
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: Pokyn GFŘ-D-66')).toBe(false);
+            expect(hasStringInSheet(
+                wb,
+                'Tax Form Instructions',
+                '2026: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.'
+            )).toBe(true);
+            expect(hasStringInSheet(
+                wb,
+                'Pokyny k daňovému přiznání',
+                '2026: oficiální pokyn GFŘ není evidován — před podáním přiznání ověřte roční jednotný kurz pro toto období.'
+            )).toBe(true);
+        });
+
+        // The workbook is read by the taxpayer, not by the maintainer: no "update the config"
+        // wording may reach it.
+        it('should not address the maintainer about config/documentation for a year without an instruction', () => {
+            const wb = generate(makeInputForYear('2026', { usdCzk: 22.0, eurCzk: 25.0 }));
+
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: update the official GFŘ instruction in config/documentation')).toBe(false);
+            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2026: aktualizujte oficiální pokyn GFŘ v konfiguraci/dokumentaci')).toBe(false);
+        });
+
+        // 2023 has no published rate in config: every CZK value for that year is 0, which is not
+        // a filing-ready workbook, so the sheet has to say so instead of citing an instruction.
+        it('should warn that a zero-rate year cannot be filed as-is, in EN and CZ', () => {
+            const wb = generate(makeInputForYear('2023', { usdCzk: 0, eurCzk: 0 }));
+
+            expect(hasStringInSheet(
+                wb,
+                'Tax Form Instructions',
+                '2023: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.'
+            )).toBe(true);
+            expect(hasStringInSheet(
+                wb,
+                'Pokyny k daňovému přiznání',
+                '2023: kurz není k dispozici — částky v CZK jsou pro toto období 0. Sešit v tomto stavu nepodávejte.'
+            )).toBe(true);
+        });
+
+        it('should not cite or promise any GFŘ instruction for a zero-rate year', () => {
+            const wb = generate(makeInputForYear('2023', { usdCzk: 0, eurCzk: 0 }));
+
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2023: Pokyn GFŘ-D-66')).toBe(false);
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2023: Pokyn GFŘ-D-75')).toBe(false);
+            expect(hasStringInSheet(
+                wb,
+                'Tax Form Instructions',
+                '2023: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.'
+            )).toBe(false);
+        });
+
+        // The general note stays true when a zero-rate year is present: it only claims the § 38
+        // unified rate for years that actually have a configured non-zero rate.
+        it('should keep the general § 38 note qualified to years with a configured non-zero rate', () => {
+            const wb = generate(makeInputForYear('2023', { usdCzk: 0, eurCzk: 0 }));
+
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', EN_METHOD_NOTE)).toBe(true);
+            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', CZ_METHOD_NOTE)).toBe(true);
+        });
+
+        it('should mix per-year lines: cited year, zero-rate warning and verify-before-filing', () => {
             const wb = generate(makeInput({
                 inputs: {
                     exchangeRatesForYears: {
+                        '2023': { usdCzk: 0, eurCzk: 0 },
+                        '2025': { usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75' },
                         '2026': { usdCzk: 22.0, eurCzk: 25.0 },
                     },
                 },
+                stocks: [
+                    { date: '03-15-2023', amount: 10, pricePerUnit: 150, price: 1500, source: 'Fidelity' },
+                    { date: '03-17-2025', amount: 8, pricePerUnit: 160, price: 1280, source: 'Fidelity' },
+                    { date: '03-18-2026', amount: 6, pricePerUnit: 170, price: 1020, source: 'Fidelity' },
+                ],
+                dividends: [
+                    { date: '06-15-2025', amount: 85, tax: 12.75, source: 'Fidelity' },
+                ],
+                esppStocks: [
+                    { date: '01-12-2026', amount: 11, pricePerUnit: 12, price: 132, gainFromPurchase: 14.67, source: 'Fidelity' },
+                ],
             }));
-            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: Pokyn GFŘ-D-75')).toBe(false);
-            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: update the official GFŘ instruction in config/documentation')).toBe(true);
-            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2026: aktualizujte oficiální pokyn GFŘ v konfiguraci/dokumentaci')).toBe(true);
+
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2025: Pokyn GFŘ-D-75')).toBe(true);
+            expect(hasStringInSheet(
+                wb,
+                'Tax Form Instructions',
+                '2023: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.'
+            )).toBe(true);
+            expect(hasStringInSheet(
+                wb,
+                'Tax Form Instructions',
+                '2026: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.'
+            )).toBe(true);
         });
     });
 });

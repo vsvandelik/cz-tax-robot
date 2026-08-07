@@ -1,3 +1,5 @@
+const fs = require("fs");
+const path = require("path");
 const { generate } = require("./excelGenerator");
 const config = require('./config.json');
 
@@ -8,46 +10,65 @@ const firstKnownYear = Object.keys(config.exchangeRates).find(y => {
 });
 const rates = config.exchangeRates[firstKnownYear];
 
+// Entries use the MM-DD-YYYY format the generator expects, and fall in the year whose rates are
+// configured above, so the smoke run converts through the real per-year rate rows instead of a
+// fallback.
 const input = {
     "inputs": {
         "exchangeRatesForYears": {
-            [firstKnownYear]: { usdCzk: rates.usdCzk, eurCzk: rates.eurCzk }
+            [firstKnownYear]: {
+                usdCzk: rates.usdCzk,
+                eurCzk: rates.eurCzk,
+                gfrInstruction: rates.gfrInstruction,
+            }
         },
     },
     "stocks": [{
-        "date": "2018-03-31",
+        "date": `03-31-${firstKnownYear}`,
         "amount": 20,
         "pricePerUnit": 90.14,
-        "price": 1802.80
+        "price": 1802.80,
+        "source": "Fidelity"
     }, {
-        "date": "2017-05-31",
+        "date": `05-31-${firstKnownYear}`,
         "amount": 50,
         "pricePerUnit": 98.84,
-        "price": 4942.00
+        "price": 4942.00,
+        "source": "Fidelity"
     }],
     "dividends": [{
-        "date": "2018-02-15",
+        "date": `02-15-${firstKnownYear}`,
         "amount": 20,
-        "tax": 6.57
+        "tax": 6.57,
+        "source": "Fidelity"
     }, {
-        "date": "2016-04-22",
+        "date": `04-22-${firstKnownYear}`,
         "amount": 33,
-        "tax": 11.02
+        "tax": 11.02,
+        "source": "Fidelity"
     }],
     "esppStocks": [{
-        "date": "2018-01-12",
+        "date": `01-12-${firstKnownYear}`,
         "amount": 11.18,
         "pricePerUnit": 12.35,
         "price": 138.07,
-        "gainFromPurchase": 20.35
+        "gainFromPurchase": 20.35,
+        "source": "Fidelity"
     }, {
-        "date": "2013-04-11",
+        "date": `04-11-${firstKnownYear}`,
         "amount": 41.02,
         "pricePerUnit": 13.07,
         "price": 536.1314,
-        "gainFromPurchase": 78.92
+        "gainFromPurchase": 78.92,
+        "source": "Fidelity"
     }]
 };
 
+const outputPath = path.join("out", "report.xlsx");
+
+// The out directory is not in the repository, so a clean checkout has to create it before the
+// workbook is written — excel4node throws ENOENT instead of creating the path itself.
+fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+
 const wb = generate(input);
-wb.write("out/report.xlsx")
+wb.write(outputPath);

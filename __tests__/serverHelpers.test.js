@@ -7,6 +7,7 @@ const {
     generateAndStoreExcel,
     recordExcelGenerationFailure,
     buildJsonOutput,
+    buildExchangeRatesForYears,
     resolveXlsxResponse,
 } = require('../serverHelpers');
 const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
@@ -1150,6 +1151,88 @@ describe('serverHelpers', () => {
                 status: 200,
                 workbook,
             });
+        });
+    });
+
+    describe('buildExchangeRatesForYears', () => {
+        const CONFIGURED_RATES = {
+            '2025': { usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75' },
+            '2024': { usdCzk: 23.28, eurCzk: 25.16, gfrInstruction: 'Pokyn GFŘ-D-66' },
+            '2023': { usdCzk: 'unknown', eurCzk: 'unknown' },
+        };
+
+        it('should pass the configured rates through for a known year', () => {
+            const { exchangeRatesForYears } = buildExchangeRatesForYears(CONFIGURED_RATES, ['2025']);
+
+            expect(exchangeRatesForYears['2025']).toMatchObject({ usdCzk: 21.84, eurCzk: 24.66 });
+        });
+
+        // The workbook cites the official GFŘ instruction per tax year, so the instruction that
+        // published a year's rates has to travel with those rates instead of being re-derived.
+        it('should carry the GFŘ instruction of each configured year to the generator', () => {
+            const { exchangeRatesForYears } = buildExchangeRatesForYears(CONFIGURED_RATES, ['2024', '2025']);
+
+            expect(exchangeRatesForYears['2024'].gfrInstruction).toBe('Pokyn GFŘ-D-66');
+            expect(exchangeRatesForYears['2025'].gfrInstruction).toBe('Pokyn GFŘ-D-75');
+        });
+
+        it('should zero out unknown rates, warn, and carry no instruction for that year', () => {
+            const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(CONFIGURED_RATES, ['2023']);
+
+            expect(exchangeRatesForYears['2023']).toMatchObject({ usdCzk: 0, eurCzk: 0 });
+            expect(exchangeRatesForYears['2023'].gfrInstruction).toBeUndefined();
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toContain('2023');
+        });
+
+        it('should zero out a year missing from config, warn, and carry no instruction', () => {
+            const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(CONFIGURED_RATES, ['2019']);
+
+            expect(exchangeRatesForYears['2019']).toMatchObject({ usdCzk: 0, eurCzk: 0 });
+            expect(exchangeRatesForYears['2019'].gfrInstruction).toBeUndefined();
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toContain('2019');
+        });
+
+        // A year whose rates were published but whose instruction was never recorded must not
+        // inherit another year's instruction: the generator has to see the gap.
+        it('should leave gfrInstruction undefined for a rated year with no recorded instruction', () => {
+            const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(
+                { '2026': { usdCzk: 22.0, eurCzk: 25.0 } },
+                ['2026']
+            );
+
+            expect(exchangeRatesForYears['2026']).toMatchObject({ usdCzk: 22.0, eurCzk: 25.0 });
+            expect(exchangeRatesForYears['2026'].gfrInstruction).toBeUndefined();
+            expect(warnings).toEqual([]);
+        });
+
+        it('should ignore a blank instruction rather than citing an empty pokyn', () => {
+            const { exchangeRatesForYears } = buildExchangeRatesForYears(
+                { '2026': { usdCzk: 22.0, eurCzk: 25.0, gfrInstruction: '   ' } },
+                ['2026']
+            );
+
+            expect(exchangeRatesForYears['2026'].gfrInstruction).toBeUndefined();
+        });
+
+        it('should build every selected year and collect one warning per unusable year', () => {
+            const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(
+                CONFIGURED_RATES,
+                ['2023', '2024', '2019']
+            );
+
+            expect(Object.keys(exchangeRatesForYears).sort()).toEqual(['2019', '2023', '2024']);
+            expect(warnings).toHaveLength(2);
+        });
+
+        it('should not mutate the config it reads from', () => {
+            const config = { '2025': { usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75' } };
+            const { exchangeRatesForYears } = buildExchangeRatesForYears(config, ['2025']);
+
+            exchangeRatesForYears['2025'].usdCzk = 1;
+
+            expect(config['2025'].usdCzk).toBe(21.84);
         });
     });
 });

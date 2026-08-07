@@ -220,6 +220,7 @@ const {
     generateAndStoreExcel,
     recordExcelGenerationFailure,
     buildJsonOutput,
+    buildExchangeRatesForYears,
     resolveXlsxResponse,
 } = require('./serverHelpers');
 
@@ -274,23 +275,9 @@ app.post('/status/:token/select-years', (req, res) => {
 
         const filtered = filterByYears(report.output.excelRaw, selectedYears);
 
-        // Build per-year exchange rates for the excel generator
-        const exchangeRatesForYears = {};
-        const warnings = [];
-        selectedYears.forEach(year => {
-            const rates = config.exchangeRates[year];
-            if (!rates) {
-                exchangeRatesForYears[year] = { usdCzk: 0, eurCzk: 0 };
-                warnings.push(`No exchange rate configured for year ${year}. CZK values will be 0.`);
-            } else {
-                const usd = rates.usdCzk === 'unknown' ? 0 : rates.usdCzk;
-                const eur = rates.eurCzk === 'unknown' ? 0 : rates.eurCzk;
-                exchangeRatesForYears[year] = { usdCzk: usd, eurCzk: eur };
-                if (rates.usdCzk === 'unknown' || rates.eurCzk === 'unknown') {
-                    warnings.push(`Exchange rate for year ${year} is unknown. CZK values for that year will be 0. Please update config.json.`);
-                }
-            }
-        });
+        // Build per-year exchange rates (and the GFŘ instruction that published them) for the
+        // excel generator.
+        const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(config.exchangeRates, selectedYears);
 
         // Check if any Degiro entries exist (they use EUR rates)
         const hasEurEntries = filtered.dividends.some(d => d.source === 'Degiro')

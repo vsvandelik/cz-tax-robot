@@ -109,13 +109,6 @@ const YELLOW_TITLE = { ... YELLOW, ... TITLE };
 const BLUE_CZK = { ... BLUE, ... CZK };
 const BLUE_TITLE = { ... BLUE, ... TITLE };
 
-// Official GFŘ instruction publishing the §38 annual unified exchange rate, per tax year.
-// GFŘ issues a new instruction every year, so a fixed URL/number must not be reused across years.
-const GFR_INSTRUCTIONS_BY_YEAR = {
-    '2024': 'Pokyn GFŘ-D-66',
-    '2025': 'Pokyn GFŘ-D-75',
-};
-
 const EN = {
     sheet: 'English fixed USD-CZK',
     sheetCustomExchangeRate: 'English daily USD-CZK',
@@ -221,9 +214,10 @@ const EN = {
     taxRow208Desc: 'Total Acquisition Cost (CZK)',
     taxRow209: 'Row 209',
     taxRow209Desc: 'Net Capital Gain (CZK)',
-    taxMethodNote: 'This workbook converts USD/EUR amounts using the annual unified exchange rate (jednotný kurz) under §38 of the Czech Income Taxes Act. Do not mix it with daily Czech National Bank (ČNB) rates within the same tax year.',
+    taxMethodNote: 'For taxpayers who do not keep accounting, this workbook converts USD/EUR amounts for every tax year with a configured non-zero rate using that year\'s annual unified exchange rate (jednotný kurz) under § 38 of the Czech Income Taxes Act. Within such a tax year, do not mix it with daily Czech National Bank (ČNB) rates.',
     taxYearSourceLabel: 'Official exchange rate instruction by tax year:',
-    taxYearSourceUnknownTemplate: '{year}: update the official GFŘ instruction in config/documentation',
+    taxYearRateUnavailableTemplate: '{year}: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.',
+    taxYearInstructionMissingTemplate: '{year}: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -332,9 +326,10 @@ const CZ = {
     taxRow208Desc: 'Celkové pořizovací náklady (CZK)',
     taxRow209: 'Řádek 209',
     taxRow209Desc: 'Čistý kapitálový zisk (CZK)',
-    taxMethodNote: 'Tento sešit přepočítává částky v USD/EUR pomocí ročního jednotného kurzu (jednotný kurz) podle §38 zákona o daních z příjmů. V rámci jednoho zdaňovacího období jej nekombinujte s denními kurzy ČNB.',
+    taxMethodNote: 'Pro poplatníky, kteří nevedou účetnictví, tento sešit přepočítává částky v USD/EUR za každé zdaňovací období s nastaveným nenulovým kurzem ročním jednotným kurzem podle § 38 zákona o daních z příjmů. V rámci takového zdaňovacího období jej nekombinujte s denními kurzy ČNB.',
     taxYearSourceLabel: 'Oficiální pokyn ke kurzu podle zdaňovacího období:',
-    taxYearSourceUnknownTemplate: '{year}: aktualizujte oficiální pokyn GFŘ v konfiguraci/dokumentaci',
+    taxYearRateUnavailableTemplate: '{year}: kurz není k dispozici — částky v CZK jsou pro toto období 0. Sešit v tomto stavu nepodávejte.',
+    taxYearInstructionMissingTemplate: '{year}: oficiální pokyn GFŘ není evidován — před podáním přiznání ověřte roční jednotný kurz pro toto období.',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -522,7 +517,7 @@ const populateWorksheet = (ws, input, locale) => {
     rowCursor += SKIP_HEADER;
     input.dividends.sort(compareDates).forEach((d, i) => {
         ws.cell(rowCursor + i, 1).string(d.date);
-        ws.cell(rowCursor + i, 2).string(d.source);
+        ws.cell(rowCursor + i, 2).string(d.source || '');
         const style = isSourceCZK(d.source) ? CZK : USD;
         ws.cell(rowCursor + i, 3).number(d.amount).style(style);
         const dividends = xl.getExcelCellRef(rowCursor + i, 3);
@@ -792,22 +787,38 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
     ws.column(4).setWidth(22);
     ws.column(5).setWidth(65);
 
-    // §38 conversion method note: this workbook always uses the annual unified exchange rate
-    // (jednotný kurz), never the daily ČNB rate, so the two must not be mixed within a tax year.
+    // § 38 conversion method note: for taxpayers who do not keep accounting, every tax year with a
+    // configured non-zero rate is converted with that year's annual unified exchange rate
+    // (jednotný kurz), never the daily ČNB rate, so the two must not be mixed within such a year.
     ws.cell(row, 1).string(locale.taxMethodNote).style({ font: { italic: true } });
     row += 1;
 
-    // Official GFŘ instruction reference per configured tax year (source of the unified rate).
-    const configuredYears = Object.keys((input.inputs && input.inputs.exchangeRatesForYears) || {}).sort();
+    // Per tax year: the official GFŘ instruction that published the unified rate, or — when the
+    // workbook cannot honestly cite one — what the taxpayer has to do before filing.
+    const exchangeRatesForYears = (input.inputs && input.inputs.exchangeRatesForYears) || {};
+    const configuredYears = Object.keys(exchangeRatesForYears).sort();
+    const hasEurEntries = input.inputs && input.inputs.hasEurEntries !== undefined
+        ? input.inputs.hasEurEntries
+        : true;
+    const isUsableRate = value => typeof value === 'number' && isFinite(value) && value > 0;
+    // A year is unconvertible when the rate the workbook actually needs is missing: the EUR rate
+    // only matters when EUR-denominated entries are present.
+    const hasUsableRates = rates => isUsableRate(rates.usdCzk) && (!hasEurEntries || isUsableRate(rates.eurCzk));
+
     if (configuredYears.length > 0) {
         ws.cell(row, 1).string(locale.taxYearSourceLabel).style({ font: { bold: true } });
         row += 1;
         configuredYears.forEach((year) => {
-            const instruction = GFR_INSTRUCTIONS_BY_YEAR[year];
-            const yearSourceLine = instruction
-                ? `${year}: ${instruction}`
-                : locale.taxYearSourceUnknownTemplate.replace('{year}', year);
-            ws.cell(row, 1).string(yearSourceLine);
+            const rates = exchangeRatesForYears[year] || {};
+            const instruction = typeof rates.gfrInstruction === 'string' ? rates.gfrInstruction.trim() : '';
+
+            if (!hasUsableRates(rates)) {
+                ws.cell(row, 1).string(locale.taxYearRateUnavailableTemplate.replace('{year}', year)).style(WARNING);
+            } else if (instruction !== '') {
+                ws.cell(row, 1).string(`${year}: ${instruction}`);
+            } else {
+                ws.cell(row, 1).string(locale.taxYearInstructionMissingTemplate.replace('{year}', year)).style(WARNING);
+            }
             row += 1;
         });
     }

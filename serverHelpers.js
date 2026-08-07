@@ -146,6 +146,45 @@ function recordExcelGenerationFailure(report, error) {
     report.status.excel = hasUsablePreviousWorkbook ? 'done' : 'failed';
 }
 
+// Builds the per-year exchange-rate objects the excel generator consumes, plus the user-facing
+// warnings for years that cannot be converted. Rates and the GFŘ instruction that published them
+// belong to the same tax year, so the instruction travels with the rates instead of being looked
+// up from a separate map that can drift: the workbook cites it per year. A year without usable
+// rates converts to 0 and carries no instruction — there is nothing to cite, and the workbook
+// warns instead. A blank instruction is treated as absent so the workbook never cites an empty
+// pokyn.
+function buildExchangeRatesForYears(exchangeRatesConfig, selectedYears) {
+    const rateConfig = exchangeRatesConfig || {};
+    const exchangeRatesForYears = {};
+    const warnings = [];
+
+    selectedYears.forEach(year => {
+        const rates = rateConfig[year];
+        if (!rates) {
+            exchangeRatesForYears[year] = { usdCzk: 0, eurCzk: 0 };
+            warnings.push(`No exchange rate configured for year ${year}. CZK values will be 0.`);
+            return;
+        }
+
+        const usd = rates.usdCzk === 'unknown' ? 0 : rates.usdCzk;
+        const eur = rates.eurCzk === 'unknown' ? 0 : rates.eurCzk;
+        const yearRates = { usdCzk: usd, eurCzk: eur };
+
+        const instruction = typeof rates.gfrInstruction === 'string' ? rates.gfrInstruction.trim() : '';
+        if (instruction !== '') {
+            yearRates.gfrInstruction = instruction;
+        }
+
+        exchangeRatesForYears[year] = yearRates;
+
+        if (rates.usdCzk === 'unknown' || rates.eurCzk === 'unknown') {
+            warnings.push(`Exchange rate for year ${year} is unknown. CZK values for that year will be 0. Please update config.json.`);
+        }
+    });
+
+    return { exchangeRatesForYears, warnings };
+}
+
 // Shapes report.output for the JSON download. The workbook and the failure diagnostics are
 // internal state, so they are never serialized. `excelRaw` keeps its historical meaning for
 // consumers of the download: the data the workbook was built from once a year selection
@@ -196,5 +235,6 @@ module.exports = {
     generateAndStoreExcel,
     recordExcelGenerationFailure,
     buildJsonOutput,
+    buildExchangeRatesForYears,
     resolveXlsxResponse,
 };

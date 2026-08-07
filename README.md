@@ -56,7 +56,7 @@ The generated workbook applies the assumptions below. This is calculation guidan
 
 - **Taxable in the acquisition year.** The report treats the Microsoft ESPP benefit as employment income in the year the shares are acquired, because Microsoft does not support the Czech tax-deferral workflow for this use case. General deferred-taxation of employee shares is out of scope.
 - **`Gain from Purchase` is evidence, not a legal rule.** Under §6(3) of the Czech Income Taxes Act (Act No. 586/1992 Coll.), the taxable employment benefit is the shares' usual market value at acquisition minus the employee's consideration. Fidelity's `Gain from Purchase` is used as documentary evidence of that difference; it is not itself a broker-created legal definition.
-- **USD converted with the annual unified rate (§38).** USD amounts are converted to CZK using the configured annual unified exchange rate (*jednotný kurz*) under §38 of the Act, as published by the Financial Administration.
+- **USD converted with the annual unified rate (§38).** For taxpayers who do not keep accounting, USD amounts are converted to CZK using the configured annual unified exchange rate (*jednotný kurz*) under §38 of the Act, as published by the Financial Administration. Years configured without a usable rate are converted as 0 and flagged in the workbook as not filable as-is.
 - **Do not mix conversion methods.** Within a single tax year you must not mix the annual unified rate with the daily Czech National Bank (ČNB) rate; pick one method and apply it consistently across that year.
 
 Authoritative sources:
@@ -71,17 +71,17 @@ All configurable values live in `config.json`:
 ```json
 {
     "exchangeRates": {
-        "2025": { "usdCzk": 21.84, "eurCzk": 24.66 },
-        "2024": { "usdCzk": 23.28, "eurCzk": 25.16 }
+        "2025": { "usdCzk": 21.84, "eurCzk": 24.66, "gfrInstruction": "Pokyn GFŘ-D-75" },
+        "2024": { "usdCzk": 23.28, "eurCzk": 25.16, "gfrInstruction": "Pokyn GFŘ-D-66" }
     }
 }
 ```
 
-**To add a new tax year**, add an entry to the `exchangeRates` object. These are the annual unified exchange rates (*jednotný kurz*) under §38, published by the Czech Financial Administration. Official instructions for the configured years:
+**To add a new tax year**, add an entry to the `exchangeRates` object with that year's rates and the `gfrInstruction` that published them. These are the annual unified exchange rates (*jednotný kurz*) under § 38, published by the Czech Financial Administration. Official instructions for the configured years:
 - 2024: Pokyn GFŘ-D-66 — https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR-D-66.pdf
 - 2025: Pokyn GFŘ-D-75 — https://financnisprava.gov.cz/assets/cs/prilohy/d-sprava-dani-a-poplatku/Pokyn_GFR_D-75_podpis.pdf
 
-GFŘ issues a new instruction for each tax year, so adding a year requires citing the official instruction for that year rather than reusing a fixed-number PDF.
+GFŘ issues a new instruction for each tax year, so adding a year requires citing the official instruction for that year rather than reusing a fixed-number PDF. `gfrInstruction` is the only place that citation is recorded — the generator has no built-in year→instruction map. A year configured with rates but without `gfrInstruction` makes the workbook ask the taxpayer to verify the unified rate before filing, and a year with `"unknown"` rates makes it warn that the CZK values are 0 and must not be filed as-is.
 
 ## Testing
 
