@@ -101,6 +101,19 @@ function filterByYears(excelRaw, selectedYears) {
     };
 }
 
+// Assigns report.output.excelRaw/excel only after the generator succeeds. If generateExcel
+// throws (e.g. an invalid ESPP gain), both fields are left exactly as they were so a failed
+// generation attempt can be retried (e.g. after deselecting a year) without the report being
+// stuck in a half-mutated, unrecoverable state.
+function generateAndStoreExcel(report, filtered, generateExcel) {
+    const excel = generateExcel(filtered);
+
+    report.output.excelRaw = filtered;
+    report.output.excel = excel;
+
+    return excel;
+}
+
 function sendExcelGenerationError(res, error) {
     const status = error && error.code === INVALID_ESPP_GAIN ? 400 : 500;
     const message = error
@@ -115,4 +128,5 @@ module.exports = {
     getYearFromDate,
     filterByYears,
     sendExcelGenerationError,
+    generateAndStoreExcel,
 };

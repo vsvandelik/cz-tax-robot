@@ -215,6 +215,7 @@ const {
     getESPPCount,
     filterByYears,
     sendExcelGenerationError,
+    generateAndStoreExcel,
 } = require('./serverHelpers');
 
 app.get('/api/config', (req, res) => {
@@ -305,8 +306,7 @@ app.post('/status/:token/select-years', (req, res) => {
             hasEurEntries,
         };
 
-        report.output.excelRaw = filtered;
-        report.output.excel = generate(filtered);
+        generateAndStoreExcel(report, filtered, generate);
         report.status.foundYears = getFoundYears(filtered);
         report.status.selectedYears = selectedYears;
         report.status.esppCount = getESPPCount(filtered, selectedYears);

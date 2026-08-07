@@ -4,6 +4,7 @@ const {
     getYearFromDate,
     filterByYears,
     sendExcelGenerationError,
+    generateAndStoreExcel,
 } = require('../serverHelpers');
 const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
 
@@ -779,6 +780,39 @@ describe('serverHelpers', () => {
             let years;
             expect(() => { years = getFoundYears(excelRaw); }).not.toThrow();
             expect(years).toEqual([]);
+        });
+    });
+
+    describe('generateAndStoreExcel', () => {
+        // Regression coverage for the retry flow: a failed generation attempt must leave the
+        // report's original excelRaw/excel untouched so the user can fix inputs (e.g. deselect a
+        // year) and retry without the report being left in a half-mutated, unrecoverable state.
+        it('should assign excelRaw and excel only after the generator succeeds', () => {
+            const report = { output: { excelRaw: 'original-raw', excel: 'original-excel' } };
+            const filtered = { stocks: [], dividends: [], esppStocks: [] };
+            const workbook = { write: jest.fn() };
+            const generateExcel = jest.fn().mockReturnValue(workbook);
+
+            const result = generateAndStoreExcel(report, filtered, generateExcel);
+
+            expect(generateExcel).toHaveBeenCalledWith(filtered);
+            expect(result).toBe(workbook);
+            expect(report.output.excelRaw).toBe(filtered);
+            expect(report.output.excel).toBe(workbook);
+        });
+
+        it('should leave the original excelRaw and excel untouched when the generator throws', () => {
+            const originalRaw = { stocks: [], dividends: [], esppStocks: [] };
+            const originalExcel = { write: jest.fn() };
+            const report = { output: { excelRaw: originalRaw, excel: originalExcel } };
+            const filtered = { stocks: [{ date: '01-01-2025' }], dividends: [], esppStocks: [] };
+            const error = new Error('generation failed');
+            const generateExcel = jest.fn().mockImplementation(() => { throw error; });
+
+            expect(() => generateAndStoreExcel(report, filtered, generateExcel)).toThrow(error);
+
+            expect(report.output.excelRaw).toBe(originalRaw);
+            expect(report.output.excel).toBe(originalExcel);
         });
     });
 });
