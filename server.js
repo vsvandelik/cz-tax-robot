@@ -222,6 +222,7 @@ const {
     buildJsonOutput,
     buildExchangeRatesForYears,
     getCurrencyRequirementsForYears,
+    resolveSelectYearsRequest,
     resolveXlsxResponse,
 } = require('./serverHelpers');
 
@@ -259,16 +260,16 @@ app.get('/status/:token/json', (req, res) => {
 
 app.post('/status/:token/select-years', (req, res) => {
     const report = getReport(req.params.token);
-    if (!report) {
-        return res.status(404).json({ error: 'Report not found' });
-    }
-    if (!report.output.excelRaw) {
-        return res.status(400).json({ error: 'Report data not ready yet' });
-    }
+    const { selectedYears } = req.body || {};
 
-    const { selectedYears } = req.body;
-    if (!Array.isArray(selectedYears) || selectedYears.length === 0) {
-        return res.status(400).json({ error: 'selectedYears must be a non-empty array' });
+    // Every pre-generation check in one pure decision (see resolveSelectYearsRequest): the report
+    // must exist, its prepared data must be ready, and every selected year must actually be
+    // present in the pristine upload. A year with no data of its own would otherwise be given a
+    // rate row, be judged to convert nothing and have the workbook claim its amounts are already
+    // in CZK.
+    const decision = resolveSelectYearsRequest(report, selectedYears);
+    if (decision.type !== 'ok') {
+        return res.status(decision.status).json({ error: decision.error });
     }
 
     try {

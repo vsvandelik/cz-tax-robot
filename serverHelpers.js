@@ -151,9 +151,14 @@ function recordExcelGenerationFailure(report, error) {
 // touching a rate, so they can never make USD relevant; crypto (Koinly FIFO) is the only
 // EUR-denominated source. Deriving this per year is what keeps the workbook from demanding a rate
 // it never uses — and from certifying a year whose only real currency has no usable rate.
-// Everything here tolerates missing arrays, null entries and unreadable dates: one unusable row
-// must never abort the requirement scan for the whole selection.
+// Missing arrays and null entries are tolerated (one unusable row must never abort the scan for
+// the whole selection), and an unreadable date is resolved conservatively rather than dropped.
 const CZK_DENOMINATED_SOURCE = 'Degiro';
+
+// Single source of truth for "this entry's amounts are already in CZK". Shared with
+// excelGenerator.js so the workbook and the requirement scan can never disagree about which
+// source needs an exchange rate.
+const isCzkDenominatedSource = source => source === CZK_DENOMINATED_SOURCE;
 
 function getCurrencyRequirementsForYears(filtered, selectedYears) {
     const years = Array.isArray(selectedYears) ? selectedYears : [];
@@ -163,21 +168,34 @@ function getCurrencyRequirementsForYears(filtered, selectedYears) {
         requirements[year] = { needsUsd: false, needsEur: false };
     });
 
+    // A foreign-currency entry whose date cannot be read still has to be converted somewhere, and
+    // there is no honest way to tell which of the selected years owns it. Dropping it would let a
+    // year be judged to convert nothing and print "all amounts are already in CZK" over data that
+    // is not in CZK at all, so it conservatively marks that currency for every selected year.
     const mark = (entry, dateField, currency) => {
         if (!entry) {
             return;
         }
         const year = getYearFromDate(entry[dateField]);
-        if (year && requirements[year]) {
-            requirements[year][currency] = true;
+        if (year) {
+            if (requirements[year]) {
+                requirements[year][currency] = true;
+            }
+            return;
         }
+        years.forEach(selectedYear => {
+            requirements[selectedYear][currency] = true;
+        });
     };
 
     const asArray = value => (Array.isArray(value) ? value : []);
 
     [data.stocks, data.dividends, data.esppStocks].forEach(entries => {
         asArray(entries).forEach(entry => {
-            if (!entry || entry.source === CZK_DENOMINATED_SOURCE) {
+            // A marked-invalid ESPP placeholder carries a statement-period fallback date rather
+            // than a purchase, so it decides nothing here either (see getFoundYears/getESPPCount).
+            // It still reaches validateEsppGains inside generate() and aborts the workbook there.
+            if (!entry || isCzkDenominatedSource(entry.source) || isMarkedInvalidEspp(entry)) {
                 return;
             }
             mark(entry, 'date', 'needsUsd');
@@ -189,6 +207,62 @@ function getCurrencyRequirementsForYears(filtered, selectedYears) {
     asArray(crypto.incomeTransactions).forEach(tx => mark(tx, 'date', 'needsEur'));
 
     return requirements;
+}
+
+// Pure year-selection guard: which of the years the user asked for are absent from the years the
+// pristine upload actually contains. A year with no data of its own would still get an exchange
+// rate row and be judged to convert nothing, so the workbook would print the untrue line
+// "no foreign-currency conversion is required — all amounts are already in CZK" for it. Years are
+// compared as strings so a JSON body carrying numbers still matches, and the result is
+// deduplicated while keeping the order the user selected.
+function getUnavailableSelectedYears(selectedYears, foundYears) {
+    const found = new Set((Array.isArray(foundYears) ? foundYears : []).map(String));
+    const seen = new Set();
+    const unavailable = [];
+
+    (Array.isArray(selectedYears) ? selectedYears : []).forEach(year => {
+        const key = String(year);
+        if (found.has(key) || seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        unavailable.push(key);
+    });
+
+    return unavailable;
+}
+
+// Every check the select-years route makes before it is allowed to generate anything, as a pure
+// decision so it can be tested without an HTTP server. The year check is always answered from the
+// pristine `output.excelRaw`, never from a narrower previous selection, so a retry may widen the
+// selection back to any year of the original upload.
+function resolveSelectYearsRequest(report, selectedYears) {
+    if (!report) {
+        return { type: 'not-found', status: 404, error: 'Report not found' };
+    }
+    if (!report.output || !report.output.excelRaw) {
+        return { type: 'not-ready', status: 400, error: 'Report data not ready yet' };
+    }
+    if (!Array.isArray(selectedYears) || selectedYears.length === 0) {
+        return { type: 'invalid-selection', status: 400, error: 'selectedYears must be a non-empty array' };
+    }
+
+    const foundYears = getFoundYears(report.output.excelRaw);
+    const unavailableYears = getUnavailableSelectedYears(selectedYears, foundYears);
+    if (unavailableYears.length > 0) {
+        const available = foundYears.length > 0
+            ? `Available tax years: ${foundYears.join(', ')}.`
+            : 'No tax year was found in the uploaded reports.';
+        return {
+            type: 'unknown-years',
+            status: 400,
+            error: `No data was found for the selected tax year(s): ${unavailableYears.join(', ')}. ${available}`,
+            unavailableYears,
+            foundYears,
+        };
+    }
+
+    return { type: 'ok', status: 200, foundYears };
 }
 
 // Builds the per-year exchange-rate objects the excel generator consumes, plus the user-facing
@@ -299,5 +373,8 @@ module.exports = {
     buildJsonOutput,
     buildExchangeRatesForYears,
     getCurrencyRequirementsForYears,
+    getUnavailableSelectedYears,
+    resolveSelectYearsRequest,
+    isCzkDenominatedSource,
     resolveXlsxResponse,
 };

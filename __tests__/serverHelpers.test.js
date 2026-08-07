@@ -9,6 +9,9 @@ const {
     buildJsonOutput,
     buildExchangeRatesForYears,
     getCurrencyRequirementsForYears,
+    getUnavailableSelectedYears,
+    resolveSelectYearsRequest,
+    isCzkDenominatedSource,
     resolveXlsxResponse,
 } = require('../serverHelpers');
 const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
@@ -1536,8 +1539,79 @@ describe('serverHelpers', () => {
             });
 
             expect(() => getCurrencyRequirementsForYears(data, ['2025'])).not.toThrow();
+        });
+
+        // An entry denominated in a foreign currency whose date cannot be read still has to be
+        // converted somewhere. Silently dropping it would let a year be declared "needs nothing"
+        // and print "all amounts are already in CZK" over data that is not in CZK at all, so an
+        // unreadable date conservatively marks that currency for every selected year.
+        it('should conservatively require USD for every selected year when a USD entry has no readable year', () => {
+            const data = emptyData({
+                stocks: [{ date: null, source: 'Fidelity' }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2024', '2025'])).toEqual({
+                '2024': { needsUsd: true, needsEur: false },
+                '2025': { needsUsd: true, needsEur: false },
+            });
+        });
+
+        it('should conservatively require EUR for every selected year when a crypto entry has no readable year', () => {
+            const data = emptyData({
+                crypto: {
+                    transactions: [{ dateAcquired: '01-01-2025', gain: 1 }],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2024', '2025'])).toEqual({
+                '2024': { needsUsd: false, needsEur: true },
+                '2025': { needsUsd: false, needsEur: true },
+            });
+        });
+
+        it('should conservatively require EUR when a crypto income entry has no readable date', () => {
+            const data = emptyData({
+                crypto: { transactions: [], incomeTransactions: [{ value: 1 }] },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: true },
+            });
+        });
+
+        it('should not let a dateless Degiro entry demand a USD rate', () => {
+            const data = emptyData({
+                dividends: [{ date: null, source: 'Degiro' }],
+            });
+
             expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
                 '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        // A marked-invalid ESPP placeholder carries a statement-period fallback date, not a
+        // purchase: it must not drive currency requirements. Generation still rejects it.
+        it('should ignore an ESPP entry marked invalidEsppData', () => {
+            const data = emptyData({
+                esppStocks: [{ date: 'January 1, 2025 - March 31, 2025', source: 'Fidelity', invalidEsppData: true }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should still require USD for a valid ESPP entry alongside a marked one', () => {
+            const data = emptyData({
+                esppStocks: [
+                    { date: 'January 1, 2025 - March 31, 2025', source: 'Fidelity', invalidEsppData: true },
+                    { date: '01-12-2025', source: 'Fidelity' },
+                ],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: true, needsEur: false },
             });
         });
 
@@ -1550,5 +1624,137 @@ describe('serverHelpers', () => {
                 '2025': { needsUsd: false, needsEur: true },
             });
         });
+    });
+
+    // A year the user did not upload any data for must never reach the generator: it would be
+    // given an exchange-rate row, be judged to convert nothing and print the untrue line
+    // "no foreign-currency conversion is required — all amounts are already in CZK".
+    describe('getUnavailableSelectedYears', () => {
+        it('should return nothing when every selected year was found', () => {
+            expect(getUnavailableSelectedYears(['2024', '2025'], ['2023', '2024', '2025'])).toEqual([]);
+        });
+
+        it('should return the selected years absent from the found years', () => {
+            expect(getUnavailableSelectedYears(['2024', '2019'], ['2024', '2025'])).toEqual(['2019']);
+        });
+
+        it('should return every unavailable year, deduplicated and in the order selected', () => {
+            expect(getUnavailableSelectedYears(['2019', '2018', '2019'], ['2025'])).toEqual(['2019', '2018']);
+        });
+
+        it('should compare years as strings so a numeric selection still matches', () => {
+            expect(getUnavailableSelectedYears([2025], ['2025'])).toEqual([]);
+            expect(getUnavailableSelectedYears([2019], ['2025'])).toEqual(['2019']);
+        });
+
+        it('should treat every selected year as unavailable when nothing was found', () => {
+            expect(getUnavailableSelectedYears(['2025'], [])).toEqual(['2025']);
+        });
+
+        it('should not throw for missing or non-array arguments', () => {
+            expect(getUnavailableSelectedYears(undefined, undefined)).toEqual([]);
+            expect(getUnavailableSelectedYears(null, null)).toEqual([]);
+            expect(getUnavailableSelectedYears(['2025'], null)).toEqual(['2025']);
+        });
+
+        it('should not mutate the arrays it reads', () => {
+            const selected = ['2019', '2025'];
+            const found = ['2025'];
+            getUnavailableSelectedYears(selected, found);
+            expect(selected).toEqual(['2019', '2025']);
+            expect(found).toEqual(['2025']);
+        });
+    });
+
+    describe('resolveSelectYearsRequest', () => {
+        const reportWith = (excelRaw) => ({ status: {}, output: { excelRaw } });
+        const rawWithYears = (years) => ({
+            stocks: years.map(year => ({ date: `03-15-${year}`, source: 'Fidelity' })),
+            dividends: [],
+            esppStocks: [],
+            coi: null,
+            crypto: null,
+        });
+
+        it('should report a 404 when the report is gone', () => {
+            expect(resolveSelectYearsRequest(null, ['2025'])).toEqual({
+                type: 'not-found', status: 404, error: 'Report not found',
+            });
+        });
+
+        it('should report a 400 when the prepared data is not ready yet', () => {
+            const decision = resolveSelectYearsRequest({ status: {}, output: {} }, ['2025']);
+            expect(decision.status).toBe(400);
+            expect(decision.type).toBe('not-ready');
+        });
+
+        it('should report a 400 for a missing or empty selection', () => {
+            const report = reportWith(rawWithYears(['2025']));
+            [undefined, null, [], '2025', {}].forEach(selection => {
+                const decision = resolveSelectYearsRequest(report, selection);
+                expect(decision.status).toBe(400);
+                expect(decision.type).toBe('invalid-selection');
+            });
+        });
+
+        it('should accept a selection fully covered by the pristine found years', () => {
+            const report = reportWith(rawWithYears(['2024', '2025']));
+            const decision = resolveSelectYearsRequest(report, ['2024', '2025']);
+
+            expect(decision.type).toBe('ok');
+            expect(decision.status).toBe(200);
+            expect(decision.foundYears).toEqual(['2024', '2025']);
+        });
+
+        it('should reject a year that is not present in the pristine data with a 400', () => {
+            const report = reportWith(rawWithYears(['2025']));
+            const decision = resolveSelectYearsRequest(report, ['2025', '2019']);
+
+            expect(decision.type).toBe('unknown-years');
+            expect(decision.status).toBe(400);
+            expect(decision.error).toContain('2019');
+            expect(decision.unavailableYears).toEqual(['2019']);
+        });
+
+        it('should reject every selected year when the upload contains no year at all', () => {
+            const decision = resolveSelectYearsRequest(reportWith(rawWithYears([])), ['2025']);
+
+            expect(decision.type).toBe('unknown-years');
+            expect(decision.status).toBe(400);
+            expect(decision.unavailableYears).toEqual(['2025']);
+        });
+
+        it('should decide from the pristine excelRaw, not from a narrower previous selection', () => {
+            const report = reportWith(rawWithYears(['2024', '2025']));
+            report.output.excelSelected = rawWithYears(['2025']);
+
+            expect(resolveSelectYearsRequest(report, ['2024']).type).toBe('ok');
+        });
+
+        // A year with no data of its own converts nothing, so the workbook would print
+        // "no foreign-currency conversion is required — all amounts are already in CZK" for it.
+        // That claim is untrue: there are no amounts at all. The year never reaches the generator.
+        it('should stop a data-less year before it can claim its amounts are already in CZK', () => {
+            const report = reportWith(rawWithYears(['2025']));
+            const decision = resolveSelectYearsRequest(report, ['2020']);
+
+            expect(decision.type).toBe('unknown-years');
+            expect(decision.status).toBe(400);
+            expect(decision.error).toContain('2020');
+            expect(decision.error).toContain('2025');
+        });
+    });
+
+    describe('isCzkDenominatedSource', () => {
+        it('should recognise Degiro statements as already denominated in CZK', () => {
+            expect(isCzkDenominatedSource('Degiro')).toBe(true);
+        });
+
+        it.each(['Fidelity', 'Morgan Stanley', '', undefined, null])(
+            'should not treat %s as a CZK-denominated source',
+            (source) => {
+                expect(isCzkDenominatedSource(source)).toBe(false);
+            }
+        );
     });
 });
