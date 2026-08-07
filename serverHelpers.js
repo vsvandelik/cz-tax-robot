@@ -105,23 +105,35 @@ function filterByYears(excelRaw, selectedYears) {
 // the pristine report.output.excelRaw prepared once per upload: keeping the complete raw data
 // intact is what lets a later attempt widen the year selection. If generateExcel throws (e.g. an
 // invalid ESPP gain), the previously generated workbook and selection are left exactly as they
-// were and the failure is recorded separately as excelError, so a failed retry never costs the
-// user a workbook they already had.
+// were; this function only rethrows so the caller decides how to record the failure (see
+// recordExcelGenerationFailure) — it never writes excelError itself.
 function generateAndStoreExcel(report, filtered, generateExcel) {
-    let excel;
-
-    try {
-        excel = generateExcel(filtered);
-    } catch (e) {
-        report.output.excelError = e.message;
-        throw e;
-    }
+    const excel = generateExcel(filtered);
 
     report.output.excelSelected = filtered;
     report.output.excel = excel;
     report.output.excelError = null;
 
     return excel;
+}
+
+// Single owner of what a failed generation attempt means for status.excel and excelError, used by
+// both the select-years route catch and the prepare-data catch. A rejection without a usable
+// string .message (e.g. a thrown string, or a bare object) falls back to a generic message rather
+// than leaking "undefined" to the user. Crucially, this never touches excel/excelRaw/excelSelected
+// itself: if a previously generated workbook is still usable (output.excel.write is a function), a
+// failed retry must not take away a report the user could already download, so status.excel stays
+// 'done' and the existing selection is left exactly as it was. Only when there is no usable
+// previous workbook does the failure become fatal.
+function recordExcelGenerationFailure(report, error) {
+    const message = error && typeof error.message === 'string' && error.message.trim() !== ''
+        ? error.message
+        : 'Unexpected error generating Excel';
+    report.output.excelError = message;
+
+    const previousExcel = report.output.excel;
+    const hasUsablePreviousWorkbook = !!(previousExcel && typeof previousExcel.write === 'function');
+    report.status.excel = hasUsablePreviousWorkbook ? 'done' : 'failed';
 }
 
 // Shapes report.output for the JSON download. The workbook and the failure diagnostics are
@@ -174,6 +186,7 @@ module.exports = {
     filterByYears,
     sendExcelGenerationError,
     generateAndStoreExcel,
+    recordExcelGenerationFailure,
     buildJsonOutput,
     resolveXlsxResponse,
 };

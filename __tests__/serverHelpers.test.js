@@ -5,6 +5,7 @@ const {
     filterByYears,
     sendExcelGenerationError,
     generateAndStoreExcel,
+    recordExcelGenerationFailure,
     buildJsonOutput,
     resolveXlsxResponse,
 } = require('../serverHelpers');
@@ -133,6 +134,22 @@ describe('serverHelpers', () => {
                 esppStocks: [],
             };
             expect(getFoundYears(excelRaw)).toEqual([]);
+        });
+
+        // Regression coverage for the retry flow: callers (the select-years route) must derive
+        // status.foundYears from the pristine excelRaw, not from a narrower filtered selection —
+        // otherwise a successful narrower generation would permanently hide the other years found
+        // in the upload from a later attempt to widen the selection.
+        it('should keep reporting the full set of years from the pristine data even after filtering to a narrower selection', () => {
+            const excelRaw = {
+                stocks: [{ date: '03-15-2024' }, { date: '06-15-2025' }],
+                dividends: [],
+                esppStocks: [],
+            };
+            const filtered = filterByYears(excelRaw, ['2024']);
+
+            expect(getFoundYears(filtered)).toEqual(['2024']);
+            expect(getFoundYears(excelRaw)).toEqual(['2024', '2025']);
         });
 
         it('should include year from COI data', () => {
@@ -850,14 +867,17 @@ describe('serverHelpers', () => {
             expect(report.output.excel).toBe(originalExcel);
         });
 
-        it('should record the failure message as excelError without touching excel', () => {
+        // recordExcelGenerationFailure is now the single owner of excelError/status.excel: a
+        // failed generateExcel call must only rethrow, leaving those fields for the caller's catch
+        // block to record.
+        it('should not record excelError itself on a failed generation, only rethrow', () => {
             const originalExcel = { write: jest.fn() };
             const report = { output: { excelRaw: {}, excel: originalExcel } };
             const generateExcel = () => { throw new Error('Invalid ESPP gain'); };
 
             expect(() => generateAndStoreExcel(report, {}, generateExcel)).toThrow('Invalid ESPP gain');
 
-            expect(report.output.excelError).toBe('Invalid ESPP gain');
+            expect(report.output.excelError).toBeUndefined();
             expect(report.output.excel).toBe(originalExcel);
         });
 
@@ -889,7 +909,8 @@ describe('serverHelpers', () => {
         });
 
         // A failed retry must not cost the user the workbook they already downloaded once, and
-        // the next success must clear the stale diagnostics.
+        // the next success must clear the stale diagnostics. excelError is recorded by the
+        // caller (via recordExcelGenerationFailure) rather than by generateAndStoreExcel itself.
         it('should keep the previous workbook on a failed retry and clear the error on the next success', () => {
             const pristineRaw = { inputs: {}, stocks: [], dividends: [], esppStocks: [], coi: null, crypto: null };
             const report = { output: { excelRaw: pristineRaw, excel: {} } };
@@ -902,13 +923,101 @@ describe('serverHelpers', () => {
             })).toThrow('boom');
 
             expect(report.output.excel).toBe(firstWorkbook);
-            expect(report.output.excelError).toBe('boom');
 
             const secondWorkbook = { write: jest.fn() };
             generateAndStoreExcel(report, filterByYears(pristineRaw, ['2024']), () => secondWorkbook);
 
             expect(report.output.excel).toBe(secondWorkbook);
             expect(report.output.excelError).toBeNull();
+        });
+    });
+
+    describe('recordExcelGenerationFailure', () => {
+        // Single owner of what a failed generation attempt means for status.excel and excelError,
+        // used both by the select-years route catch and the prepare-data catch.
+        it('should record the error message as excelError', () => {
+            const report = { status: { excel: 'generating-excel' }, output: { excel: {} } };
+
+            recordExcelGenerationFailure(report, new Error('Invalid ESPP gain'));
+
+            expect(report.output.excelError).toBe('Invalid ESPP gain');
+        });
+
+        it('should fall back to a generic message for an error without a usable message', () => {
+            const report = { status: { excel: 'generating-excel' }, output: { excel: {} } };
+
+            recordExcelGenerationFailure(report, {});
+
+            expect(report.output.excelError).toBe('Unexpected error generating Excel');
+        });
+
+        it('should fall back to a generic message for a non-Error rejection (e.g. a thrown string)', () => {
+            const report = { status: { excel: 'generating-excel' }, output: { excel: {} } };
+
+            recordExcelGenerationFailure(report, 'boom');
+
+            expect(report.output.excelError).toBe('Unexpected error generating Excel');
+        });
+
+        it('should set status.excel to "failed" when no usable previous workbook exists', () => {
+            const report = { status: { excel: 'generating-excel' }, output: { excel: {} } };
+
+            recordExcelGenerationFailure(report, new Error('boom'));
+
+            expect(report.status.excel).toBe('failed');
+        });
+
+        // The core retry-safety guarantee: a failed retry must not take away a report the user
+        // could already download, so a usable previous workbook keeps status.excel at 'done'.
+        it('should keep status.excel as "done" when a usable previous workbook exists', () => {
+            const previousWorkbook = { write: jest.fn() };
+            const report = {
+                status: { excel: 'generating-excel', selectedYears: ['2024'] },
+                output: { excel: previousWorkbook, excelSelected: { stocks: [] } },
+            };
+
+            recordExcelGenerationFailure(report, new Error('boom'));
+
+            expect(report.status.excel).toBe('done');
+            expect(report.output.excelError).toBe('boom');
+        });
+
+        it('should preserve excelSelected and status.selectedYears when a usable previous workbook exists', () => {
+            const previousWorkbook = { write: jest.fn() };
+            const previousSelected = { stocks: [] };
+            const report = {
+                status: { excel: 'generating-excel', selectedYears: ['2024'] },
+                output: { excel: previousWorkbook, excelSelected: previousSelected },
+            };
+
+            recordExcelGenerationFailure(report, new Error('boom'));
+
+            expect(report.output.excelSelected).toBe(previousSelected);
+            expect(report.status.selectedYears).toEqual(['2024']);
+        });
+
+        it('should never mutate the workbook, raw data or selection', () => {
+            const previousWorkbook = { write: jest.fn() };
+            const pristineRaw = { stocks: [] };
+            const previousSelected = { stocks: [] };
+            const report = {
+                status: { excel: 'generating-excel' },
+                output: { excel: previousWorkbook, excelRaw: pristineRaw, excelSelected: previousSelected },
+            };
+
+            recordExcelGenerationFailure(report, new Error('boom'));
+
+            expect(report.output.excel).toBe(previousWorkbook);
+            expect(report.output.excelRaw).toBe(pristineRaw);
+            expect(report.output.excelSelected).toBe(previousSelected);
+        });
+
+        it('should not treat an object without a write function as a usable previous workbook', () => {
+            const report = { status: { excel: 'generating-excel' }, output: { excel: {} } };
+
+            recordExcelGenerationFailure(report, new Error('boom'));
+
+            expect(report.status.excel).toBe('failed');
         });
     });
 

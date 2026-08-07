@@ -179,8 +179,10 @@ const enqueueReportsProcessing = (files) => {
             .catch(e => {
                 console.log('Error: ', e);
 
-                report.status.excel = 'failed';
-                report.output.excelError = e.message;
+                // No excel has ever been generated yet at this point, so there is never a
+                // previous workbook to preserve: recordExcelGenerationFailure will set
+                // status.excel to 'failed'.
+                recordExcelGenerationFailure(report, e);
 
                 throw e;
             });
@@ -216,6 +218,7 @@ const {
     filterByYears,
     sendExcelGenerationError,
     generateAndStoreExcel,
+    recordExcelGenerationFailure,
     buildJsonOutput,
     resolveXlsxResponse,
 } = require('./serverHelpers');
@@ -301,7 +304,9 @@ app.post('/status/:token/select-years', (req, res) => {
         };
 
         generateAndStoreExcel(report, filtered, generate);
-        report.status.foundYears = getFoundYears(filtered);
+        // status.foundYears must always reflect the complete pristine upload (excelRaw), never
+        // the narrower `filtered` selection just generated, so a later attempt can still widen it.
+        report.status.foundYears = getFoundYears(report.output.excelRaw);
         report.status.selectedYears = selectedYears;
         report.status.esppCount = getESPPCount(filtered, selectedYears);
         report.status.exchangeRateWarnings = warnings;
@@ -314,10 +319,10 @@ app.post('/status/:token/select-years', (req, res) => {
         });
     } catch (e) {
         console.log('Error generating excel:', e);
-        report.status.excel = 'failed';
-        // Diagnostics only: output.excel keeps whatever workbook a previous run produced, so a
-        // failed attempt never removes a report the user could already download.
-        report.output.excelError = e.message;
+        // Single owner of the failure state: if a previous workbook is still usable, this keeps
+        // status.excel at 'done' and preserves excelSelected/selectedYears so a failed retry never
+        // removes a report the user could already download.
+        recordExcelGenerationFailure(report, e);
         return sendExcelGenerationError(res, e);
     }
 });

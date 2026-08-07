@@ -8,7 +8,7 @@ const Http = {};
 // A server error message is only usable if it is a non-empty string: an object from a framework
 // error handler would reach the user as "[object Object]", and an empty string as a blank alert.
 const usableErrorMessage = value =>
-    typeof value === 'string' && value.trim() !== '' ? value : null;
+    (typeof value === 'string' && value.trim() !== '') ? value : null;
 
 // Reads a fetch Response as JSON.
 // - On a non-OK response: throws Error(body.error) when the body parses as JSON and carries a
@@ -39,7 +39,7 @@ Http.readJsonResponse = async function readJsonResponse(response, fallbackMessag
     };
 
     if (!response.ok) {
-        const serverMessage = parseError || !body ? null : usableErrorMessage(body.error);
+        const serverMessage = (parseError || !body) ? null : usableErrorMessage(body.error);
         const fallback = status !== undefined
             ? `${fallbackMessage} (HTTP ${status})`
             : fallbackMessage;
