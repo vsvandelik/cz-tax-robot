@@ -1,6 +1,13 @@
 const { INVALID_ESPP_GAIN } = require('./esppGainValidator');
 
+// The only place a year is derived from a date-like value. Entries can reach these helpers
+// without a usable date (a parser fallback identifier, a partially built raw object, an upstream
+// gap), so anything that is not a string yields null instead of throwing: one unreadable row must
+// never abort year detection or filtering for the whole upload.
 function getYearFromDate(dateStr) {
+    if (typeof dateStr !== 'string') {
+        return null;
+    }
     const match = dateStr.match(/(\d{4})/);
     return match ? match[1] : null;
 }
@@ -24,9 +31,9 @@ function getESPPCount(excelRaw, selectedYears) {
 function getFoundYears(excelRaw) {
     const years = new Set();
     const addYearFrom = value => {
-        const match = typeof value === 'string' ? value.match(/(\d{4})/) : null;
-        if (match) {
-            years.add(match[1]);
+        const year = getYearFromDate(value);
+        if (year) {
+            years.add(year);
         }
     };
 
@@ -41,16 +48,10 @@ function getFoundYears(excelRaw) {
         years.add(excelRaw.coi.year);
     }
     if (excelRaw.crypto && excelRaw.crypto.transactions) {
-        excelRaw.crypto.transactions.forEach(t => {
-            const match = t.dateSold.match(/(\d{4})/);
-            if (match) years.add(match[1]);
-        });
+        excelRaw.crypto.transactions.forEach(t => addYearFrom(t.dateSold));
     }
     if (excelRaw.crypto && excelRaw.crypto.incomeTransactions) {
-        excelRaw.crypto.incomeTransactions.forEach(t => {
-            const match = t.date.match(/(\d{4})/);
-            if (match) years.add(match[1]);
-        });
+        excelRaw.crypto.incomeTransactions.forEach(t => addYearFrom(t.date));
     }
 
     // Last resort only: a marked placeholder's fallback date is not a purchase year, so it must
@@ -90,15 +91,11 @@ function filterByYears(excelRaw, selectedYears) {
         esppStocks: filterEsppEntries(excelRaw.esppStocks),
         coi: excelRaw.coi && selectedYears.includes(excelRaw.coi.year) ? excelRaw.coi : null,
         crypto: excelRaw.crypto ? {
-            transactions: excelRaw.crypto.transactions.filter(t => {
-                const match = t.dateSold.match(/(\d{4})/);
-                return match && selectedYears.includes(match[1]);
-            }),
+            transactions: excelRaw.crypto.transactions.filter(t =>
+                selectedYears.includes(getYearFromDate(t.dateSold))),
             incomeTransactions: excelRaw.crypto.incomeTransactions
-                ? excelRaw.crypto.incomeTransactions.filter(t => {
-                    const match = t.date.match(/(\d{4})/);
-                    return match && selectedYears.includes(match[1]);
-                })
+                ? excelRaw.crypto.incomeTransactions.filter(t =>
+                    selectedYears.includes(getYearFromDate(t.date)))
                 : [],
         } : null,
     };
@@ -115,6 +112,7 @@ function sendExcelGenerationError(res, error) {
 module.exports = {
     getFoundYears,
     getESPPCount,
+    getYearFromDate,
     filterByYears,
     sendExcelGenerationError,
 };

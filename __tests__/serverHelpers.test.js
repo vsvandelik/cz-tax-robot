@@ -1,12 +1,39 @@
 const {
     getFoundYears,
     getESPPCount,
+    getYearFromDate,
     filterByYears,
     sendExcelGenerationError,
 } = require('../serverHelpers');
 const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
 
 describe('serverHelpers', () => {
+    describe('getYearFromDate', () => {
+        it.each([
+            ['a normalized date', '03-15-2025', '2025'],
+            ['a slash date', '01/12/2025', '2025'],
+            ['a statement period', 'January 1, 2025 - March 31, 2025', '2025'],
+        ])('should read the year from %s', (_description, value, expected) => {
+            expect(getYearFromDate(value)).toBe(expected);
+        });
+
+        // A translated entry can legitimately reach these helpers without a usable date (an
+        // upstream parser/translator gap, or a partially built raw object). Returning null keeps
+        // the entry out of the year lists instead of crashing the whole upload.
+        it.each([
+            ['undefined', undefined],
+            ['null', null],
+            ['a number', 20250112],
+            ['an object', { year: '2025' }],
+            ['an array', ['2025']],
+            ['a boolean', true],
+            ['a string without a year', 'Quarterly Statement'],
+        ])('should return null for %s instead of throwing', (_description, value) => {
+            expect(() => getYearFromDate(value)).not.toThrow();
+            expect(getYearFromDate(value)).toBeNull();
+        });
+    });
+
     describe('sendExcelGenerationError', () => {
         const createResponse = () => {
             const res = {
@@ -361,6 +388,19 @@ describe('serverHelpers', () => {
 
             expect(getESPPCount(excelRaw, ['2025'])).toBe(1);
         });
+
+        it.each([
+            ['a missing date', {}],
+            ['a null date', { date: null }],
+            ['an undefined date', { date: undefined }],
+            ['a numeric date', { date: 20250112 }],
+        ])('should not throw for an entry with %s', (_description, entry) => {
+            const excelRaw = { esppStocks: [{ date: '01-12-2025' }, entry] };
+
+            expect(() => getESPPCount(excelRaw, ['2025'])).not.toThrow();
+            // The dateless entry carries no year, so it counts for none.
+            expect(getESPPCount(excelRaw, ['2025'])).toBe(1);
+        });
     });
 
     describe('filterByYears', () => {
@@ -660,6 +700,85 @@ describe('serverHelpers', () => {
             };
             const result = filterByYears(excelRaw, ['2025']);
             expect(result.crypto.incomeTransactions).toEqual([]);
+        });
+
+        // Any entry can reach filtering without a usable date. Filtering must drop it instead of
+        // throwing, so one malformed row never aborts an otherwise complete upload.
+        it.each([
+            ['a missing date', {}],
+            ['a null date', { date: null }],
+            ['a numeric date', { date: 20250112 }],
+        ])('should not throw for stocks/dividends with %s', (_description, entry) => {
+            const excelRaw = {
+                inputs: {},
+                stocks: [{ date: '03-15-2025' }, entry],
+                dividends: [{ date: '06-15-2025' }, entry],
+                esppStocks: [],
+            };
+
+            let result;
+            expect(() => { result = filterByYears(excelRaw, ['2025']); }).not.toThrow();
+            expect(result.stocks).toHaveLength(1);
+            expect(result.dividends).toHaveLength(1);
+        });
+
+        it.each([
+            ['a missing date', {}],
+            ['a null date', { date: null }],
+            ['a numeric date', { date: 20250112 }],
+        ])('should not throw for an unmarked ESPP entry with %s', (_description, entry) => {
+            const excelRaw = {
+                inputs: {},
+                stocks: [],
+                dividends: [],
+                esppStocks: [{ date: '01-12-2025' }, entry],
+            };
+
+            let result;
+            expect(() => { result = filterByYears(excelRaw, ['2025']); }).not.toThrow();
+            expect(result.esppStocks).toHaveLength(1);
+        });
+
+        it('should not throw for crypto transactions missing dates', () => {
+            const excelRaw = {
+                inputs: {},
+                stocks: [],
+                dividends: [],
+                esppStocks: [],
+                crypto: {
+                    transactions: [
+                        { dateSold: '01-09-2025', asset: 'ETH', gain: 100 },
+                        { asset: 'BTC', gain: 50 },
+                        { dateSold: null, asset: 'SOL', gain: 10 },
+                    ],
+                    incomeTransactions: [
+                        { date: '02-16-2025', asset: 'ADA' },
+                        { asset: 'DOT' },
+                        { date: null, asset: 'XRP' },
+                    ],
+                },
+            };
+
+            let result;
+            expect(() => { result = filterByYears(excelRaw, ['2025']); }).not.toThrow();
+            expect(result.crypto.transactions).toHaveLength(1);
+            expect(result.crypto.incomeTransactions).toHaveLength(1);
+        });
+
+        it('should not throw in getFoundYears for dateless entries of any kind', () => {
+            const excelRaw = {
+                stocks: [{}, { date: null }],
+                dividends: [{ date: 20250112 }],
+                esppStocks: [{}],
+                crypto: {
+                    transactions: [{ asset: 'ETH' }],
+                    incomeTransactions: [{ asset: 'ADA' }],
+                },
+            };
+
+            let years;
+            expect(() => { years = getFoundYears(excelRaw); }).not.toThrow();
+            expect(years).toEqual([]);
         });
     });
 });

@@ -247,6 +247,48 @@ describe('ESPP pipeline integration — marked entries survive year filtering', 
     });
 });
 
+describe('ESPP pipeline integration — duplicated purchase rows', () => {
+    // The same purchase absorbed twice would otherwise double the reported employment income
+    // with no signal at all, because the two lots together still fit inside "Total Securities
+    // Bought". The parser's duplicate detection has to reach generate() as an actionable error.
+    const buildDuplicatedStatement = () => buildStatementLines([VALID_BLOCK, VALID_BLOCK]);
+
+    it('does not silently double taxable gain when a purchase row is read twice', () => {
+        const summary = extractMeaningfulInformation(buildDuplicatedStatement());
+
+        expect(summary.espp.list).toHaveLength(3);
+        expect(summary.espp.list[2].invalidEsppData).toBe(true);
+
+        const excelRaw = translateFidelityReports([summary]);
+        const filtered = filterByYears(excelRaw, [YEAR]);
+        expect(filtered.esppStocks).toHaveLength(3);
+
+        let thrown;
+        try {
+            generate(makeGeneratorInput(filtered));
+        } catch (error) {
+            thrown = error;
+        }
+
+        expect(thrown).toBeDefined();
+        expect(thrown.code).toBe(INVALID_ESPP_GAIN);
+        expect(thrown.message).toContain(`Unknown ESPP purchase (${PERIOD})`);
+    });
+
+    it('still generates a workbook for two distinct purchases in the same statement', () => {
+        const distinctBlock = ['Employee Purchase', '02/12/2025', '$13.0000', 'PLAN INFO', '10.000', '$20.00'];
+        const summary = extractMeaningfulInformation(buildStatementLines([VALID_BLOCK, distinctBlock]));
+
+        expect(summary.espp.list).toHaveLength(2);
+        expect(summary.espp.list.some(e => e.invalidEsppData)).toBe(false);
+
+        const excelRaw = translateFidelityReports([summary]);
+        const filtered = filterByYears(excelRaw, [YEAR]);
+
+        expect(() => generate(makeGeneratorInput(filtered))).not.toThrow();
+    });
+});
+
 describe('ESPP pipeline integration — annual absence vs malformed value', () => {
     const buildAnnualLines = (boughtLines) => [
         'YEAR-END INVESTMENT REPORT',

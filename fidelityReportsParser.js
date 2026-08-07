@@ -47,13 +47,17 @@ const { getLinesFromPdfAsync } = require('./utils');
  * fabricated into a valid lot. The empty-summary safety net is document-scoped: one such marked
  * placeholder is emitted only when no segment in the whole document produced any candidate, so a
  * continuation/totals-only repeat of the heading cannot hard-fail an otherwise valid statement.
- * Finally, the parsed lots are reconciled one-sidedly against a positive quarterly
- * `espp.bought`: if they sum to more than was actually spent (beyond a per-lot cents tolerance),
- * an extra marked rejectable entry is appended so absorbed duplicates cannot silently overstate
- * income (a lower sum is normal, because that total also covers non-ESPP purchases). A statement
- * without any summary heading keeps the no-ESPP behaviour even when "Total Securities Bought" is
- * non-zero, because that total also covers non-ESPP purchases and is not by itself evidence of
- * an employee stock purchase.
+ * Finally, the parsed lots are checked for overstatement in two independent ways: two lots
+ * agreeing on date, price, quantity and gain are a duplicated read rather than two purchases,
+ * and a lot sum above a positive, directly-read quarterly `espp.bought` (beyond a per-lot cents
+ * tolerance) exceeds what was actually spent. Either way one extra marked rejectable entry is
+ * appended so absorbed duplicates cannot silently overstate income; a lot sum *below* `bought`
+ * is normal, because that total also covers non-ESPP purchases, and reconciliation is skipped
+ * altogether when `bought` could only be read from the unlabelled offset-3 fallback cell
+ * (`espp.boughtFromFallback`), so an uncertain read never hard-fails a readable summary. A
+ * statement without any summary heading keeps the no-ESPP behaviour even when "Total Securities
+ * Bought" is non-zero, because that total also covers non-ESPP purchases and is not by itself
+ * evidence of an employee stock purchase.
  *
  * @internal Exported for unit testing and for the parser's own `parseFrom*` entry points; not
  * part of the public API surface.
@@ -66,6 +70,12 @@ const extractMeaningfulInformation = fidelityReportLines => {
     // parseFloat alone would happily accept trailing junk such as "12abc" or "1,234.56 USD".
     const NUMERIC_LITERAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 
+    // Statements footnote individual figures with typographic markers ("1,234.56*", "12.35†").
+    // The marker annotates the number rather than making the line unreadable, so it is stripped
+    // before parsing. Only these markers are tolerated: trailing words, letters and currency
+    // codes stay rejected by the strict reader, because those indicate a genuinely misread line.
+    const FOOTNOTE_MARKERS = /[*\u2020\u2021\u00a7\u00b9\u00b2\u00b3\u2070-\u207f]+$/;
+
     // Strip currency symbols and every thousands separator, and interpret Fidelity's
     // parenthesized negatives ("(1,234.56)" === -1234.56). Returns undefined only for a missing
     // input; how the remaining text is interpreted is left to the strict/lenient readers.
@@ -75,6 +85,9 @@ const extractMeaningfulInformation = fidelityReportLines => {
         }
 
         let text = String(value).trim().replace(/\$/g, '').replace(/,/g, '');
+        // Strip the footnote marker before the parenthesis check so "(1,234.56)*" is still
+        // recognised as a parenthesized negative.
+        text = text.replace(FOOTNOTE_MARKERS, '').trim();
 
         let negative = false;
         if (/^\(.*\)$/.test(text)) {
@@ -218,16 +231,23 @@ const extractMeaningfulInformation = fidelityReportLines => {
     const totalSecuritiesBought = getLocation('Total Securities Bought');
     // Statement layouts vary: the amount normally sits at offset 2, but some layouts place a zero
     // placeholder there and the real amount at offset 3. Preserve that fall-through while keeping
-    // "unavailable" distinct from "explicitly zero":
-    //   - offset 2 non-zero               -> use offset 2
-    //   - offset 2 zero/NA, offset 3 ok   -> use offset 3
-    //   - offset 2 zero, offset 3 NA      -> keep zero
-    //   - offset 2 NA, offset 3 NA        -> keep undefined
+    // "unavailable" distinct from "explicitly zero" — and while remembering that the offset-3
+    // read is a guess about an unlabelled cell:
+    //   - offset 2 non-zero                        -> use offset 2
+    //   - offset 2 zero/NA, offset 3 negative      -> use offset 3, marked as a fallback read
+    //   - offset 2 zero/NA, offset 3 not negative  -> keep offset 2 (zero or undefined)
+    // Only a negative offset-3 value is adopted: "Total Securities Bought" is a cash outflow, so
+    // a positive number in that cell belongs to some other column (a share count, a market
+    // value). Adopting it would flip into a negative `espp.bought` and, through the subtraction
+    // below, inflate stock vest income by the same amount.
     const boughtAtOffset2 = totalSecuritiesBought.nextFloatStrict(2);
     const boughtAtOffset3 = totalSecuritiesBought.nextFloatStrict(3);
-    const rawEsppIncome = boughtAtOffset2 === undefined || boughtAtOffset2 === 0
-        ? (boughtAtOffset3 !== undefined ? boughtAtOffset3 : boughtAtOffset2)
-        : boughtAtOffset2;
+    const offset3IsCashOutflow = typeof boughtAtOffset3 === 'number'
+        && Number.isFinite(boughtAtOffset3)
+        && boughtAtOffset3 < 0;
+    const boughtFromFallback = (boughtAtOffset2 === undefined || boughtAtOffset2 === 0)
+        && offset3IsCashOutflow;
+    const rawEsppIncome = boughtFromFallback ? boughtAtOffset3 : boughtAtOffset2;
     const esppIncome = negate(rawEsppIncome);
     const specialStockVests = getLocation('Securities Transferred In').nextFloat(1);
     // Use a safe zero purely for the internal stock-vest subtraction; reportSummary.espp.bought
@@ -236,20 +256,39 @@ const extractMeaningfulInformation = fidelityReportLines => {
     const regularStockVests = getLocation('Other Activity In', 'Core Account and Credit Balance Cash Flow').nextFloat() - esppIncomeForVests;
 
     const reportYear = fidelityReportLines[1].substr(-4);
+    // A statement period is printed as "<start> - <end>" with any of the ASCII hyphen and the
+    // Unicode dash characters PDFs substitute for it. The separator is only recognised when it is
+    // surrounded by whitespace, so a date that contains a hyphen itself ("2025-03-31") is never
+    // split apart. When no separator is recognised the whole period string is kept: it is the
+    // only date information the dividend entry has, and dropping it to `undefined` would leave
+    // the dividend undated downstream.
+    const PERIOD_SEPARATOR = /\s[-\u2010-\u2015\u2212]\s/;
+    const getPeriodEndDate = period => {
+        if (typeof period !== 'string') {
+            return period;
+        }
+        const parts = period.split(PERIOD_SEPARATOR);
+        return (parts.length > 1 ? parts[parts.length - 1] : period).trim();
+    };
+
     const reportSummary = {
         period: fidelityReportLines[1],
         stocks: {
             received: specialStockVests + regularStockVests
         },
         dividends: {
-            date: fidelityReportLines[1].split(' - ')[1],
+            date: getPeriodEndDate(fidelityReportLines[1]),
             // Read gross dividend from "Dividends" section (value 2 positions before label)
             // This is the taxable amount before withholding, which gets reinvested
             received: getLocation('Dividends').nextFloat(-2),
             taxesPaid: negate(getLocation('Total Federal Taxes Withheld').nextFloat())
         },
         espp: {
-            bought: esppIncome
+            bought: esppIncome,
+            // Provenance of `bought`: true when it could only be read from the unlabelled
+            // offset-3 cell. Consumers that would penalise the user for a mismatch (the
+            // reconciliation below) must not treat such a guess as ground truth.
+            boughtFromFallback,
         }
     }
 
@@ -422,33 +461,52 @@ const extractMeaningfulInformation = fidelityReportLines => {
         esppEntries.push(rejectableEsppEntry());
     }
 
-    // One-sided plausibility reconciliation against the statement's own cash-flow total. If the
-    // parsed lots already add up to more than was actually spent on securities, a row was read
-    // twice (e.g. a detail table absorbed through a boundary heading this parser does not know)
-    // or misread, and the workbook would overstate employment income. That cannot be resolved
-    // here, so a marked rejectable entry is appended and validation asks for a correct statement.
-    // The reverse direction is NOT an error: "Total Securities Bought" also covers non-ESPP
-    // purchases, so a lot sum below it is entirely normal. The tolerance scales with the number
-    // of lots because each lot amount is independently rounded to cents.
+    // Two independent overstatement checks, each guarding against an absorbed duplicate detail
+    // row silently doubling taxable gain. At most one placeholder is appended, because the
+    // remedy is the same either way: validation asks for a correct statement.
+    //
+    // (1) Duplicate lots. Two parsed lots agreeing on date, price, quantity AND gain are not two
+    //     purchases — Fidelity would print a single row — so one of them was read twice. This
+    //     check needs no cash-flow total, so it also protects statements whose "Total Securities
+    //     Bought" is unavailable or has enough headroom to hide the duplication.
+    // (2) One-sided plausibility reconciliation against the statement's own cash-flow total. If
+    //     the parsed lots add up to more than was actually spent on securities, a row was misread
+    //     or read twice. The reverse direction is NOT an error: that total also covers non-ESPP
+    //     purchases, so a lot sum below it is entirely normal. The tolerance scales with the
+    //     number of lots because each lot amount is independently rounded to cents. The check is
+    //     skipped when `bought` came from the unlabelled offset-3 cell: hard-failing a perfectly
+    //     readable summary on an uncertain read would block a statement the user cannot fix.
     const CENTS_TOLERANCE_PER_LOT = 0.01;
+    const validLots = esppEntries.filter(entry =>
+        !entry.invalidEsppData && typeof entry.amount === 'number' && Number.isFinite(entry.amount));
+
+    const lotIdentity = entry => JSON.stringify([
+        entry.date,
+        entry.price,
+        entry.quantity,
+        entry.gainFromPurchase,
+    ]);
+    const seenLotIdentities = new Set();
+    const hasDuplicateLots = validLots.some(entry => {
+        const identity = lotIdentity(entry);
+        if (seenLotIdentities.has(identity)) {
+            return true;
+        }
+        seenLotIdentities.add(identity);
+        return false;
+    });
+
     const boughtForReconciliation = reportSummary.espp.bought;
-    if (esppEntries.length
+    const canReconcile = !boughtFromFallback
         && typeof boughtForReconciliation === 'number'
         && Number.isFinite(boughtForReconciliation)
-        && boughtForReconciliation > 0) {
-        let validLotCount = 0;
-        const lotSum = esppEntries.reduce((sum, entry) => {
-            if (entry.invalidEsppData || typeof entry.amount !== 'number' || !Number.isFinite(entry.amount)) {
-                return sum;
-            }
-            validLotCount += 1;
-            return sum + entry.amount;
-        }, 0);
+        && boughtForReconciliation > 0;
+    const lotSum = validLots.reduce((sum, entry) => sum + entry.amount, 0);
+    const tolerance = CENTS_TOLERANCE_PER_LOT * Math.max(1, validLots.length);
+    const overstatesBought = canReconcile && lotSum - boughtForReconciliation > tolerance;
 
-        const tolerance = CENTS_TOLERANCE_PER_LOT * Math.max(1, validLotCount);
-        if (lotSum - boughtForReconciliation > tolerance) {
-            esppEntries.push(rejectableEsppEntry());
-        }
+    if (esppEntries.length && (hasDuplicateLots || overstatesBought)) {
+        esppEntries.push(rejectableEsppEntry());
     }
 
     if (esppEntries.length) {

@@ -894,6 +894,52 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             expect(result.stocks.received).toBe(300);
         });
 
+        it('marks a fallen-through amount as coming from the uncertain offset-3 read', () => {
+            const result = extractMeaningfulInformation(buildOffsetFallbackLines({
+                offset2: '0.00',
+                offset3: '-500.00',
+            }));
+
+            expect(result.espp.boughtFromFallback).toBe(true);
+        });
+
+        it('does not mark a direct offset-2 read as a fallback', () => {
+            const result = extractMeaningfulInformation(buildOffsetFallbackLines({
+                offset2: '-500.00',
+                offset3: '-999.00',
+            }));
+
+            expect(result.espp.boughtFromFallback).toBe(false);
+        });
+
+        it.each([
+            ['a zero placeholder', '0.00', 0],
+            ['an unreadable value', 'N/A', undefined],
+        ])('ignores a positive offset-3 value when offset 2 is %s', (_description, offset2, expectedBought) => {
+            const result = extractMeaningfulInformation(buildOffsetFallbackLines({
+                offset2,
+                // A positive number at offset 3 is not a cash outflow, so it is some unrelated
+                // column (a share count, a market value) and must never become a bought amount.
+                offset3: '999.00',
+            }));
+
+            expect(result.espp.bought).toBe(expectedBought);
+            expect(result.espp.boughtFromFallback).toBe(false);
+            // ...and it must not inflate stock vest income by being subtracted as a negative.
+            expect(result.stocks.received).toBe(800);
+        });
+
+        it('adopts a parenthesized negative offset-3 amount as a cash outflow', () => {
+            const result = extractMeaningfulInformation(buildOffsetFallbackLines({
+                offset2: '0.00',
+                offset3: '(500.00)',
+            }));
+
+            expect(result.espp.bought).toBe(500);
+            expect(result.espp.boughtFromFallback).toBe(true);
+            expect(result.stocks.received).toBe(300);
+        });
+
         it('keeps an explicit zero when offset 2 is zero and offset 3 is unavailable', () => {
             const result = extractMeaningfulInformation(buildOffsetFallbackLines({
                 offset2: '0.00',
@@ -923,6 +969,142 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
 
             expect(result.espp.bought).toBe(500);
             expect(result.stocks.received).toBe(300);
+        });
+
+        it('does not hard-fail a valid parsed summary on an uncertain fallback read', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Total Securities Bought',
+                'unused',
+                '0.00',
+                // Only reachable through the offset-3 fallback, and far too small to cover the
+                // parsed lot: an uncertain read must not turn a readable purchase into an error.
+                '-1.00',
+                'Employee Stock Purchase Summary',
+                ...buildPurchaseBlock(),
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.bought).toBe(1);
+            expect(result.espp.boughtFromFallback).toBe(true);
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list.some(e => e.invalidEsppData)).toBe(false);
+        });
+    });
+
+    describe('quarterly ESPP - duplicate lot detection independent of bought totals', () => {
+        const buildDuplicateLotLines = boughtValue => buildQuarterlyLines({
+            boughtValue,
+            purchaseBlocks: [buildPurchaseBlock(), buildPurchaseBlock()],
+        });
+
+        it('appends a rejectable placeholder for identical lots even when bought has headroom', () => {
+            // 2 x 138.07 === 276.14 is comfortably below 500, so reconciliation alone would let
+            // an absorbed duplicate detail row silently double the taxable gain.
+            const result = extractMeaningfulInformation(buildDuplicateLotLines('-500.00'));
+
+            expect(result.espp.bought).toBe(500);
+            expect(result.espp.list).toHaveLength(3);
+            expect(result.espp.list[0]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
+            expect(result.espp.list[1]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
+            expectRejectablePlaceholder(result.espp.list[2]);
+        });
+
+        it('appends a rejectable placeholder for identical lots when bought is unavailable', () => {
+            const result = extractMeaningfulInformation(buildDuplicateLotLines('N/A'));
+
+            expect(result.espp.bought).toBeUndefined();
+            expect(result.espp.list).toHaveLength(3);
+            expectRejectablePlaceholder(result.espp.list[2]);
+        });
+
+        it('appends only one placeholder when duplicates also overstate the bought amount', () => {
+            const result = extractMeaningfulInformation(buildDuplicateLotLines('-138.07'));
+
+            expect(result.espp.list).toHaveLength(3);
+            expectRejectablePlaceholder(result.espp.list[2]);
+        });
+
+        it('preserves legitimate distinct purchases made on the same date', () => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({
+                boughtValue: '-5000.00',
+                purchaseBlocks: [
+                    buildPurchaseBlock({ date: '01/12/2025', price: '$12.3500', quantity: '11.180', gainValue: '$15.23' }),
+                    // Same date, different price/quantity/gain: a genuinely distinct lot.
+                    buildPurchaseBlock({ date: '01/12/2025', price: '$13.0000', quantity: '10.000', gainValue: '$20.00' }),
+                ],
+            }));
+
+            expect(result.espp.list).toHaveLength(2);
+            expect(result.espp.list.some(e => e.invalidEsppData)).toBe(false);
+        });
+
+        it.each([
+            ['a differing quantity', { quantity: '11.190' }],
+            ['a differing gain', { gainValue: '$15.24' }],
+            ['a differing price', { price: '$12.3600' }],
+        ])('preserves same-date lots differing by %s', (_description, overrides) => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({
+                boughtValue: '-5000.00',
+                purchaseBlocks: [
+                    buildPurchaseBlock(),
+                    buildPurchaseBlock(overrides),
+                ],
+            }));
+
+            expect(result.espp.list).toHaveLength(2);
+            expect(result.espp.list.some(e => e.invalidEsppData)).toBe(false);
+        });
+
+        it('does not treat two rejectable placeholders as duplicate lots', () => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({
+                boughtValue: '-5000.00',
+                purchaseBlocks: [
+                    buildPurchaseBlock({ quantity: 'N/A' }),
+                    buildPurchaseBlock({ quantity: 'N/A' }),
+                ],
+            }));
+
+            // Both entries are already marked rejectable; no extra placeholder is needed.
+            expect(result.espp.list).toHaveLength(2);
+            expect(result.espp.list.every(e => e.invalidEsppData)).toBe(true);
+        });
+    });
+
+    describe('quarterly dividends - statement period end date', () => {
+        const buildPeriodLines = period => [
+            'Quarterly Brokerage Statement',
+            period,
+            'Core Account and Credit Balance Cash Flow',
+            'Other Activity In',
+            '0.00',
+            'Total Securities Bought',
+            'unused',
+            '0.00',
+        ];
+
+        it.each([
+            ['an ASCII hyphen', 'January 1, 2025 - March 31, 2025'],
+            ['an en dash', 'January 1, 2025 \u2013 March 31, 2025'],
+            ['an em dash', 'January 1, 2025 \u2014 March 31, 2025'],
+            ['a non-breaking hyphen', 'January 1, 2025 \u2011 March 31, 2025'],
+            ['a minus sign', 'January 1, 2025 \u2212 March 31, 2025'],
+        ])('reads the period end date across %s', (_description, period) => {
+            const result = extractMeaningfulInformation(buildPeriodLines(period));
+
+            expect(result.dividends.date).toBe('March 31, 2025');
+        });
+
+        it.each([
+            ['no separator at all', 'Quarterly Statement 2025'],
+            ['a hyphen without surrounding spaces', '2025-03-31'],
+        ])('retains the whole period string for %s', (_description, period) => {
+            const result = extractMeaningfulInformation(buildPeriodLines(period));
+
+            // Returning undefined would drop the dividend's only date information.
+            expect(result.dividends.date).toBe(period);
         });
     });
 
@@ -1008,6 +1190,72 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             expect(result.espp.list[0].gainFromPurchase).toBe(expected);
         });
 
+        // Fidelity footnotes individual figures with typographic markers. The marker annotates
+        // the number, it does not make it unreadable, so rejecting the whole purchase (and asking
+        // the user for a "correct" statement they cannot produce) would be wrong. Trailing words
+        // and letters stay rejected, because those signal a genuinely misread line.
+        describe('trailing typographic footnote markers', () => {
+            it.each([
+                ['an asterisk', '$15.23*', 15.23],
+                ['a dagger', '$15.23\u2020', 15.23],
+                ['a double dagger', '$15.23\u2021', 15.23],
+                ['a section sign', '$15.23\u00a7', 15.23],
+                ['a superscript one', '$15.23\u00b9', 15.23],
+                ['a superscript two', '$15.23\u00b2', 15.23],
+                ['a superscript three', '$15.23\u00b3', 15.23],
+                ['a superscript four', '$15.23\u2074', 15.23],
+                ['a doubled marker', '$15.23**', 15.23],
+                ['a marker before trailing space', '$15.23* ', 15.23],
+            ])('reads a gain carrying %s', (_description, gainValue, expected) => {
+                const result = extractMeaningfulInformation(buildQuarterlyLines({ gainValue }));
+
+                expect(result.espp.list).toHaveLength(1);
+                expect(result.espp.list[0].gainFromPurchase).toBe(expected);
+            });
+
+            it('reads a price carrying a footnote marker', () => {
+                const result = extractMeaningfulInformation(buildQuarterlyLines({
+                    purchaseBlocks: [buildPurchaseBlock({ price: '$12.3500*' })],
+                }));
+
+                expect(result.espp.list[0]).toMatchObject({ price: 12.35, gainFromPurchase: 15.23 });
+                expect(result.espp.list[0].invalidEsppData).toBeUndefined();
+            });
+
+            it('reads a quantity carrying a footnote marker', () => {
+                const result = extractMeaningfulInformation(buildQuarterlyLines({
+                    purchaseBlocks: [buildPurchaseBlock({ quantity: '11.180\u2020' })],
+                }));
+
+                expect(result.espp.list[0]).toMatchObject({ quantity: 11.18, gainFromPurchase: 15.23 });
+                expect(result.espp.list[0].invalidEsppData).toBeUndefined();
+            });
+
+            it('reads a "Total Securities Bought" amount carrying a footnote marker', () => {
+                const result = extractMeaningfulInformation(buildQuarterlyLines({ boughtValue: '-500.00*' }));
+
+                expect(result.espp.bought).toBe(500);
+            });
+
+            it('strips the marker before interpreting a parenthesized negative', () => {
+                const result = extractMeaningfulInformation(buildQuarterlyLines({ boughtValue: '(500.00)*' }));
+
+                expect(result.espp.bought).toBe(500);
+            });
+
+            it.each([
+                ['a bare marker', '*'],
+                ['a marker on trailing junk', '12abc*'],
+                ['a marker before a currency code', '15.23* USD'],
+                ['a leading marker', '*15.23'],
+            ])('still rejects %s', (_description, gainValue) => {
+                const result = extractMeaningfulInformation(buildQuarterlyLines({ gainValue }));
+
+                expect(result.espp.list).toHaveLength(1);
+                expect(result.espp.list[0].gainFromPurchase).toBeUndefined();
+            });
+        });
+
         // Negative numbers still parse strictly (proved through the "Total Securities Bought"
         // read below), but a negative "Gain from Purchase" is not a valid lot shape, so the
         // entry becomes rejectable instead of carrying a negative benefit into the workbook.
@@ -1082,7 +1330,6 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
         });
 
         it.each([
-            ['a trailing footnote marker', '1,000.00*'],
             ['a trailing currency code', '1,000.00 USD'],
         ])('rejects %s on the strict ESPP read path', (_description, gainValue) => {
             const result = extractMeaningfulInformation(buildQuarterlyLines({ gainValue }));
@@ -1090,5 +1337,17 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             expect(result.espp.list).toHaveLength(1);
             expect(result.espp.list[0].gainFromPurchase).toBeUndefined();
         });
+
+        // A trailing footnote marker is the one annotation the strict path also tolerates: it
+        // annotates the figure instead of indicating a misread line, so both paths agree on the
+        // number rather than the strict path discarding a perfectly readable purchase.
+        it('reads a trailing footnote marker on both the legacy and the strict path', () => {
+            const legacy = extractMeaningfulInformation(buildAnnualLines({ taxesValue: '1,000.00*' }));
+            expect(legacy.dividends.taxesPaid).toBe(-1000);
+
+            const strict = extractMeaningfulInformation(buildQuarterlyLines({ gainValue: '1,000.00*' }));
+            expect(strict.espp.list[0].gainFromPurchase).toBe(1000);
+        });
+
     });
 });
