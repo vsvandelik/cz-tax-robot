@@ -275,16 +275,21 @@ app.post('/status/:token/select-years', (req, res) => {
     try {
         report.status.excel = 'generating-excel';
 
-        const filtered = filterByYears(report.output.excelRaw, selectedYears);
+        // Work with the decision's normalised years from here on: every helper below matches them
+        // against the string a date parses to, so the numbers a JSON body may carry would filter
+        // every entry away instead of failing loudly.
+        const years = decision.selectedYears;
+
+        const filtered = filterByYears(report.output.excelRaw, years);
 
         // Which currency each selected year actually converts, decided by the data: Degiro
         // amounts are already CZK, and crypto is the only EUR-denominated source. The workbook
         // may only create — and may only be judged against — the rates a year really uses.
-        const currencyRequirementsByYear = getCurrencyRequirementsForYears(filtered, selectedYears);
+        const currencyRequirementsByYear = getCurrencyRequirementsForYears(filtered, years);
 
         // Build per-year exchange rates (and the GFŘ instruction that published them) for the
         // excel generator, warning only about currencies the selected years actually need.
-        const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(config.exchangeRates, selectedYears, currencyRequirementsByYear);
+        const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(config.exchangeRates, years, currencyRequirementsByYear);
 
         // EUR-denominated data means crypto, not Degiro: a Degiro-only report converts nothing.
         const hasEurEntries = Object.values(currencyRequirementsByYear).some(requirement => requirement.needsEur);
@@ -301,8 +306,8 @@ app.post('/status/:token/select-years', (req, res) => {
         // status.foundYears must always reflect the complete pristine upload (excelRaw), never
         // the narrower `filtered` selection just generated, so a later attempt can still widen it.
         report.status.foundYears = getFoundYears(report.output.excelRaw);
-        report.status.selectedYears = selectedYears;
-        report.status.esppCount = getESPPCount(filtered, selectedYears);
+        report.status.selectedYears = years;
+        report.status.esppCount = getESPPCount(filtered, years);
         report.status.exchangeRateWarnings = warnings;
         report.status.excel = 'done';
 

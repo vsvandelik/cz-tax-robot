@@ -925,8 +925,9 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
     ws.cell(row, 5).string(row31Note);
     row += 1;
 
-    // Row 40
-    if (netCapGainCzkRef) {
+    // Row 40 — the § 10 partial tax base, which can never be negative: only tax years that ended
+    // in a net gain reach it, and a year without one simply has no row to fill in.
+    if (netCapGainCzkRef && hasPositiveNetCapGain) {
         ws.cell(row, 1).string('');
         ws.cell(row, 2).string(locale.taxRow40).style(TITLE);
         ws.cell(row, 3).string(locale.taxRow40Desc);
@@ -1082,7 +1083,10 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     // Rows 5..N: Transaction data
     const dataStartRow = row;
     const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
-    const gainYearSet = new Set();
+    // Net short-term gain per tax year. A loss may only be set against income of the same kind in
+    // the same tax year (§ 10) — it is never carried into another return — so the years are kept
+    // apart here and the summary below reports only the ones that ended up in a gain.
+    const netShortTermGainEurByYear = new Map();
     txs.forEach((tx, i) => {
         const r = row + i;
         ws.cell(r, COL_DATE_SOLD).string(tx.dateSold);
@@ -1100,7 +1104,9 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
 
         const yearSold = getYearFromDate(tx.dateSold) || '';
         ws.cell(r, COL_YEAR_SOLD).string(yearSold);
-        gainYearSet.add(yearSold);
+        if (holdingYears < 3) {
+            netShortTermGainEurByYear.set(yearSold, (netShortTermGainEurByYear.get(yearSold) || 0) + (tx.gain || 0));
+        }
     });
 
     const dataEndRow = row + txs.length - 1;
@@ -1127,21 +1133,37 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     ws.cell(totalRow, COL_PROCEEDS).formula(`SUM(${procBegin}:${procEnd})`).style({ ...YELLOW, ...EUR });
     ws.cell(totalRow, COL_GAIN).formula(`SUM(${gainBegin}:${gainEnd})`).style({ ...YELLOW, ...EUR });
 
-    // Row N+4: Capital Gains Summary section (filtered to "Sold within 3 years = Yes")
+    // Row N+4: Capital Gains Summary section — the taxable part of the table: sold within 3 years
+    // and belonging to a tax year that ended in a net gain.
     row += 2; // blank gap after totals
+    const gainYears = sortYearKeys(netShortTermGainEurByYear.keys())
+        .filter(year => netShortTermGainEurByYear.get(year) > 0);
+    const excludedLossYears = sortYearKeys(netShortTermGainEurByYear.keys())
+        .filter(year => year && netShortTermGainEurByYear.get(year) <= 0);
+
     const summaryTitleRow = row;
     ws.cell(summaryTitleRow, 1).string('Capital Gains Summary (sold within 3 years)').style(BLUE_TITLE);
     ws.cell(summaryTitleRow, 2).style(BLUE);
     row += 1;
 
-    const gainYears = sortYearKeys(gainYearSet);
+    if (excludedLossYears.length > 0) {
+        ws.cell(row, 1).string(`Excluded — no net gain to tax in ${excludedLossYears.join(', ')}; a loss belongs to its own tax year and is not carried into another return.`);
+        row += 1;
+    }
 
-    // EUR totals span every tax year — EUR is EUR regardless of the year it was earned in.
-    const sumWithin3y = (valueBegin, valueEnd) =>
-        `SUMIF(${within3yBegin}:${within3yEnd},"Yes",${valueBegin}:${valueEnd})`;
+    // Each tax year is summed on its own, in EUR as well, so the EUR and CZK rows always describe
+    // the same set of transactions.
+    const sumWithin3y = (valueBegin, valueEnd) => {
+        if (gainYears.length === 0) {
+            return `SUMIF(${within3yBegin}:${within3yEnd},"Yes",${valueBegin}:${valueEnd})*0`;
+        }
+        return gainYears
+            .map(year => `SUMIFS(${valueBegin}:${valueEnd},${within3yBegin}:${within3yEnd},"Yes",${yearSoldBegin}:${yearSoldEnd},"${year}")`)
+            .join('+');
+    };
 
-    // CZK totals may not: § 38 publishes one unified rate per tax year, so each year is summed on
-    // its own with SUMIFS and multiplied by that year's own rate. A year whose rate row does not
+    // CZK totals additionally may not mix years: § 38 publishes one unified rate per tax year, so
+    // each year's sum is multiplied by that year's own rate. A year whose rate row does not
     // exist contributes a flagged `*0` instead of borrowing another year's rate.
     const sumWithin3yInCzk = (valueBegin, valueEnd) => {
         if (gainYears.length === 0) {
@@ -1198,10 +1220,10 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     let totalIncomeCzkRef = null;
     let totalProceedsCzkRef = null;
     let totalAcquisitionCostCzkRef = null;
-    const MS_PER_YEAR_SUMMARY = 365.25 * 24 * 60 * 60 * 1000;
-    const hasPositiveNetCapGain = txs
-        .filter(tx => (parseMDY(tx.dateSold) - parseMDY(tx.dateAcquired)) / MS_PER_YEAR_SUMMARY < 3)
-        .reduce((sum, tx) => sum + tx.gain, 0) > 0;
+    // Attachment 2 is due when *any* tax year ended in a net short-term gain. Deciding it from the
+    // cross-year sum would let a loss in one return cancel a gain that another return still owes
+    // tax on, and would contradict the per-year rows on the main data sheet.
+    const hasPositiveNetCapGain = gainYears.length > 0;
     summaryRows.forEach(({ label, formula, style }) => {
         ws.cell(row, 1).string(label).style(BLUE_TITLE);
         ws.cell(row, 2).formula(formula).style(style);

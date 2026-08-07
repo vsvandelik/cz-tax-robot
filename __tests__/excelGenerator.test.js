@@ -1389,6 +1389,92 @@ describe('excelGenerator', () => {
                 expect(formula).toContain(`"2025")*${ref2025}`);
             });
         });
+
+        // A loss is only deductible inside the tax year that produced it — § 10 has no
+        // carry-over between returns and no dílčí základ daně may go negative. The workbook
+        // used to subtract one year's crypto loss from another year's gain in the Crypto Gains
+        // totals (and therefore in Row 40 and Attachment 2), which both understated the year
+        // with the gain and contradicted the per-year rows on the main data sheet.
+        describe('losses never cross a tax year boundary', () => {
+            const gainThenLoss = () => cryptoYearsInput({
+                crypto: {
+                    transactions: [
+                        { dateSold: '06-09-2024', dateAcquired: '02-20-2023', asset: 'ETH', amount: 1.5, cost: 100, proceeds: 600, gain: 500 },
+                        { dateSold: '05-11-2025', dateAcquired: '01-15-2024', asset: 'BTC', amount: 0.2, cost: 1600, proceeds: 1000, gain: -600 },
+                    ],
+                    incomeTransactions: [
+                        { date: '02-16-2024', asset: 'ADA', amount: 4.8, value: 100, type: 'Reward' },
+                        { date: '03-16-2025', asset: 'ADA', amount: 5.2, value: 200, type: 'Reward' },
+                    ],
+                },
+            });
+
+            it('should build the taxable CZK totals only from tax years with a positive net gain', () => {
+                const wb = generate(gainThenLoss());
+                const ref2024 = eurRateRef(wb, '2024');
+
+                ['Total Proceeds (CZK)', 'Total Acquisition Cost (CZK)', 'Net Capital Gain (CZK)'].forEach(label => {
+                    const formula = formulaBesideLabel(wb, CRYPTO_SHEET, label);
+                    expect(referencedRateCells(formula)).toEqual([ref2024]);
+                    expect(formula).not.toContain('"2025"');
+                });
+            });
+
+            it('should keep the Attachment 2 rows when only one of several tax years has a net gain', () => {
+                const wb = generate(gainThenLoss());
+
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 209')).toBe(true);
+                expect(hasStringInSheet(wb, CZ_INSTR, 'Řádek 207')).toBe(true);
+            });
+
+            it('should agree with the per-year capital gain row on the main data sheet', () => {
+                const wb = generate(gainThenLoss());
+
+                // 2024: income row + capital gain row; 2025: income row only (its net is a loss)
+                expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2024')).toHaveLength(2);
+                expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2025')).toHaveLength(1);
+            });
+
+            it('should omit Row 40 and Attachment 2 when no tax year has a positive net gain', () => {
+                const wb = generate(cryptoYearsInput({
+                    crypto: {
+                        transactions: [
+                            { dateSold: '06-09-2024', dateAcquired: '02-20-2023', asset: 'ETH', amount: 1.5, cost: 600, proceeds: 100, gain: -500 },
+                            { dateSold: '05-11-2025', dateAcquired: '01-15-2024', asset: 'BTC', amount: 0.2, cost: 1600, proceeds: 1000, gain: -600 },
+                        ],
+                        incomeTransactions: [
+                            { date: '02-16-2024', asset: 'ADA', amount: 4.8, value: 100, type: 'Reward' },
+                        ],
+                    },
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 40')).toBe(false);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(false);
+                expect(hasStringInSheet(wb, CZ_INSTR, 'Řádek 40')).toBe(false);
+            });
+
+            it('should still report a single loss-making tax year without a negative tax base', () => {
+                const wb = generate(cryptoYearsInput({
+                    inputs: {
+                        exchangeRatesForYears: {
+                            '2025': { usdCzk: 0, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: false, needsEur: true },
+                        },
+                    },
+                    crypto: {
+                        transactions: [
+                            { dateSold: '05-11-2025', dateAcquired: '01-15-2024', asset: 'BTC', amount: 0.2, cost: 1600, proceeds: 1000, gain: -600 },
+                        ],
+                        incomeTransactions: [
+                            { date: '03-16-2025', asset: 'ADA', amount: 5.2, value: 200, type: 'Reward' },
+                        ],
+                    },
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 40')).toBe(false);
+                expect(formulaBesideLabel(wb, CRYPTO_SHEET, 'Net Capital Gain (CZK)')).toMatch(/\*0/);
+            });
+        });
     });
 });
 

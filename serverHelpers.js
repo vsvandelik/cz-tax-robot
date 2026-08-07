@@ -262,7 +262,16 @@ function resolveSelectYearsRequest(report, selectedYears) {
         };
     }
 
-    return { type: 'ok', status: 200, foundYears };
+    // Normalised years for the caller to work with: everything downstream compares against the
+    // string `getYearFromDate` returns, so a body carrying numbers would otherwise be accepted
+    // here and then filter every entry away, leaving the workbook to claim the year needed no
+    // conversion at all.
+    return {
+        type: 'ok',
+        status: 200,
+        foundYears,
+        selectedYears: Array.from(new Set(selectedYears.map(String))),
+    };
 }
 
 // Builds the per-year exchange-rate objects the excel generator consumes, plus the user-facing

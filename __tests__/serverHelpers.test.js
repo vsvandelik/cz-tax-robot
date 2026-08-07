@@ -1704,6 +1704,19 @@ describe('serverHelpers', () => {
             expect(decision.type).toBe('ok');
             expect(decision.status).toBe(200);
             expect(decision.foundYears).toEqual(['2024', '2025']);
+            expect(decision.selectedYears).toEqual(['2024', '2025']);
+        });
+
+        // Years are compared as strings, so a JSON body carrying numbers is accepted — but every
+        // downstream consumer compares against the string `getYearFromDate` returns, so passing
+        // the raw numbers on would filter every entry away and leave the workbook claiming the
+        // year needed no conversion at all. The decision hands back normalised years instead.
+        it('should hand back normalised, deduplicated string years for the caller to use', () => {
+            const report = reportWith(rawWithYears(['2024', '2025']));
+            const decision = resolveSelectYearsRequest(report, [2025, '2025', 2024]);
+
+            expect(decision.type).toBe('ok');
+            expect(decision.selectedYears).toEqual(['2025', '2024']);
         });
 
         it('should reject a year that is not present in the pristine data with a 400', () => {
