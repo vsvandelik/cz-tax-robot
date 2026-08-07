@@ -104,6 +104,19 @@ const compareDates = (a, b) => {
     return (ay - by) || (am - bm) || (ad - bd);
 };
 
+// A tax year converts only the currencies its own data uses: Degiro amounts are already CZK and
+// crypto is the only EUR-denominated source, so the server marks each year's rates with
+// needsUsd/needsEur (see getCurrencyRequirementsForYears in serverHelpers.js). Rate objects that
+// predate that metadata — a direct generator caller, the excelTest smoke run — keep the previous
+// conservative behaviour: USD is assumed required, EUR follows the input's hasEurEntries flag.
+const currencyNeedsForYear = (rates, hasEurEntries) => {
+    const yearRates = rates || {};
+    return {
+        needsUsd: yearRates.needsUsd !== undefined ? !!yearRates.needsUsd : true,
+        needsEur: yearRates.needsEur !== undefined ? !!yearRates.needsEur : !!hasEurEntries,
+    };
+};
+
 const YELLOW_CZK = { ... YELLOW, ... CZK };
 const YELLOW_TITLE = { ... YELLOW, ... TITLE };
 const BLUE_CZK = { ... BLUE, ... CZK };
@@ -218,6 +231,7 @@ const EN = {
     taxYearSourceLabel: 'Official exchange rate instruction by tax year:',
     taxYearRateUnavailableTemplate: '{year}: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.',
     taxYearInstructionMissingTemplate: '{year}: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.',
+    taxYearNoConversionTemplate: '{year}: no foreign-currency conversion is required for this tax year — all amounts are already in CZK.',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -330,6 +344,7 @@ const CZ = {
     taxYearSourceLabel: 'Oficiální pokyn ke kurzu podle zdaňovacího období:',
     taxYearRateUnavailableTemplate: '{year}: kurz není k dispozici — částky v CZK jsou pro toto období 0. Sešit v tomto stavu nepodávejte.',
     taxYearInstructionMissingTemplate: '{year}: oficiální pokyn GFŘ není evidován — před podáním přiznání ověřte roční jednotný kurz pro toto období.',
+    taxYearNoConversionTemplate: '{year}: pro toto zdaňovací období není nutný přepočet cizí měny — všechny částky jsou již v CZK.',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -390,26 +405,32 @@ const populateWorksheet = (ws, input, locale) => {
     const years = Object.keys(exchangeRatesForYears).sort();
     const hasEurEntries = input.inputs.hasEurEntries !== undefined ? input.inputs.hasEurEntries : true;
 
-    // Map: year -> { usdRow, eurRow } for cell references later
+    // Map: year -> { usdRow, eurRow } for cell references later. A year only gets the rate rows
+    // it actually converts with: a crypto-only year gets EUR, a Degiro/COI-only year gets none.
     const yearExchangeRateRows = {};
     let rateRowOffset = 1;
     years.forEach(year => {
         const rates = exchangeRatesForYears[year];
-        const usdRow = rowCursor + rateRowOffset;
-        ws.cell(usdRow, 1).string(`${locale.exchangeRateUSDCZK} (${year})`);
-        if (input.inputs.exchangeRateKind === 'fixed') {
-            if (rates.usdCzk === 0) {
-                ws.cell(usdRow, 2).number(0).style({ ...CZK, ...WARNING });
+        const { needsUsd, needsEur } = currencyNeedsForYear(rates, hasEurEntries);
+
+        let usdRow = null;
+        if (needsUsd) {
+            usdRow = rowCursor + rateRowOffset;
+            ws.cell(usdRow, 1).string(`${locale.exchangeRateUSDCZK} (${year})`);
+            if (input.inputs.exchangeRateKind === 'fixed') {
+                if (rates.usdCzk === 0) {
+                    ws.cell(usdRow, 2).number(0).style({ ...CZK, ...WARNING });
+                } else {
+                    ws.cell(usdRow, 2).number(rates.usdCzk).style(CZK);
+                }
             } else {
-                ws.cell(usdRow, 2).number(rates.usdCzk).style(CZK);
+                ws.cell(usdRow, 2).string(input.inputs.exchangeRateKind);
             }
-        } else {
-            ws.cell(usdRow, 2).string(input.inputs.exchangeRateKind);
+            rateRowOffset += 1;
         }
-        rateRowOffset += 1;
 
         let eurRow = null;
-        if (hasEurEntries) {
+        if (needsEur) {
             eurRow = rowCursor + rateRowOffset;
             ws.cell(eurRow, 1).string(`${locale.exchangeRateEURCZK} (${year})`);
             if (input.inputs.exchangeRateKind === 'fixed') {
@@ -452,17 +473,29 @@ const populateWorksheet = (ws, input, locale) => {
     // Helper: check if source provides amounts already in CZK (no conversion needed)
     const isSourceCZK = (source) => source === 'Degiro';
 
-    // Helper: get exchange rate cell ref for a given entry
-    const exchangeRateCoordsForEntry = (source, dateString) => {
+    // Helper: USD-CZK rate cell ref for an entry, or null when the entry's year has no USD rate
+    // row (a year whose data needs no USD conversion). Callers must not invent a rate: a missing
+    // row means the amount cannot be converted and is written as a flagged 0 instead.
+    const usdRateRefForEntry = (dateString) => {
         const year = getYearFromDate(dateString);
-        const yearRows = yearExchangeRateRows[year] || yearExchangeRateRows['_default'] || yearExchangeRateRows[years[0]];
-        if (!yearRows) {
-            // Fallback: first available
-            const firstKey = Object.keys(yearExchangeRateRows)[0];
-            const fallback = yearExchangeRateRows[firstKey];
-            return [fallback.usdRow, 2];
+        const yearRows = yearExchangeRateRows[year]
+            || yearExchangeRateRows['_default']
+            || Object.values(yearExchangeRateRows).find(rows => rows && rows.usdRow);
+        if (!yearRows || !yearRows.usdRow) {
+            return null;
         }
-        return [yearRows.usdRow, 2];
+        return xl.getExcelCellRef(yearRows.usdRow, 2);
+    };
+
+    // Writes `amountRef` converted to CZK with the entry year's USD rate, or a flagged 0 when
+    // that year carries no USD rate at all.
+    const writeUsdConvertedCell = (row, col, amountRef, dateString) => {
+        const exchangeRate = usdRateRefForEntry(dateString);
+        if (exchangeRate) {
+            ws.cell(row, col).formula(`${amountRef}*${exchangeRate}`).style(CZK);
+        } else {
+            ws.cell(row, col).number(0).style({ ...CZK, ...WARNING });
+        }
     };
 
     // Stocks
@@ -489,8 +522,7 @@ const populateWorksheet = (ws, input, locale) => {
         if (isSourceCZK(s.source)) {
             ws.cell(rowCursor + i, 5).formula(`${price}`).style(CZK);
         } else {
-            const exchangeRate = xl.getExcelCellRef(...exchangeRateCoordsForEntry(s.source, s.date));
-            ws.cell(rowCursor + i, 5).formula(`${price}*${exchangeRate}`).style(CZK);
+            writeUsdConvertedCell(rowCursor + i, 5, price, s.date);
         }
     });
 
@@ -527,9 +559,8 @@ const populateWorksheet = (ws, input, locale) => {
             ws.cell(rowCursor + i, 4).formula(`${dividends}`).style(CZK);
             ws.cell(rowCursor + i, 6).formula(`${tax}`).style(CZK);
         } else {
-            const exchangeRate = xl.getExcelCellRef(...exchangeRateCoordsForEntry(d.source, d.date));
-            ws.cell(rowCursor + i, 4).formula(`${dividends}*${exchangeRate}`).style(CZK);
-            ws.cell(rowCursor + i, 6).formula(`${tax}*${exchangeRate}`).style(CZK);
+            writeUsdConvertedCell(rowCursor + i, 4, dividends, d.date);
+            writeUsdConvertedCell(rowCursor + i, 6, tax, d.date);
         }
     });
 
@@ -572,8 +603,7 @@ const populateWorksheet = (ws, input, locale) => {
             if (isSourceCZK(s.source)) {
                 ws.cell(rowCursor + i, 5).formula(`${price}`).style(CZK);
             } else {
-                const exchangeRate = xl.getExcelCellRef(...exchangeRateCoordsForEntry(s.source, s.date));
-                ws.cell(rowCursor + i, 5).formula(`${price}*${exchangeRate}`).style(CZK);
+                writeUsdConvertedCell(rowCursor + i, 5, price, s.date);
             }
 
             // Gain from Purchase (directly from Fidelity statement)
@@ -583,8 +613,7 @@ const populateWorksheet = (ws, input, locale) => {
                 ws.cell(rowCursor + i, 7).number(gain).style(CZK);
             } else {
                 const gainCell = xl.getExcelCellRef(rowCursor + i, 6);
-                const exchangeRate = xl.getExcelCellRef(...exchangeRateCoordsForEntry(s.source, s.date));
-                ws.cell(rowCursor + i, 7).formula(`${gainCell}*${exchangeRate}`).style(CZK);
+                writeUsdConvertedCell(rowCursor + i, 7, gainCell, s.date);
             }
         });
 
@@ -640,8 +669,7 @@ const populateWorksheet = (ws, input, locale) => {
         const firstTxYear = getYearFromDate(cryptoIncomeTxs[0].date);
         const txYearRows = yearExchangeRateRows[firstTxYear]
             || yearExchangeRateRows['_default']
-            || yearExchangeRateRows[years[0]]
-            || yearExchangeRateRows[Object.keys(yearExchangeRateRows)[0]];
+            || Object.values(yearExchangeRateRows).find(rows => rows && rows.eurRow);
         const eurRow = txYearRows && txYearRows.eurRow;
 
         const sectionStartRow = rowCursor;
@@ -680,8 +708,7 @@ const populateWorksheet = (ws, input, locale) => {
                 const capGainYear = cryptoTxs[0].dateSold.split('-')[2];
                 const capGainYearRows = yearExchangeRateRows[capGainYear]
                     || yearExchangeRateRows['_default']
-                    || yearExchangeRateRows[years[0]]
-                    || yearExchangeRateRows[Object.keys(yearExchangeRateRows)[0]];
+                    || Object.values(yearExchangeRateRows).find(rows => rows && rows.eurRow);
                 const capGainEurRow = capGainYearRows && capGainYearRows.eurRow;
 
                 ws.cell(capGainStartRow, 1).string(`${locale.cryptoCapGainSection} (${locale.seeCryptoGainsPage})`).style(TITLE);
@@ -801,9 +828,6 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
         ? input.inputs.hasEurEntries
         : true;
     const isUsableRate = value => typeof value === 'number' && isFinite(value) && value > 0;
-    // A year is unconvertible when the rate the workbook actually needs is missing: the EUR rate
-    // only matters when EUR-denominated entries are present.
-    const hasUsableRates = rates => isUsableRate(rates.usdCzk) && (!hasEurEntries || isUsableRate(rates.eurCzk));
 
     if (configuredYears.length > 0) {
         ws.cell(row, 1).string(locale.taxYearSourceLabel).style({ font: { bold: true } });
@@ -811,8 +835,16 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
         configuredYears.forEach((year) => {
             const rates = exchangeRatesForYears[year] || {};
             const instruction = typeof rates.gfrInstruction === 'string' ? rates.gfrInstruction.trim() : '';
+            // Only the currencies this year's data actually converts may decide its verdict: a
+            // crypto-only year is not unusable because the USD rate is missing, and a
+            // Degiro/COI-only year converts nothing, so no instruction applies to it at all.
+            const { needsUsd, needsEur } = currencyNeedsForYear(rates, hasEurEntries);
+            const requiredRatesUsable = (!needsUsd || isUsableRate(rates.usdCzk))
+                && (!needsEur || isUsableRate(rates.eurCzk));
 
-            if (!hasUsableRates(rates)) {
+            if (!needsUsd && !needsEur) {
+                ws.cell(row, 1).string(locale.taxYearNoConversionTemplate.replace('{year}', year));
+            } else if (!requiredRatesUsable) {
                 ws.cell(row, 1).string(locale.taxYearRateUnavailableTemplate.replace('{year}', year)).style(WARNING);
             } else if (instruction !== '') {
                 ws.cell(row, 1).string(`${year}: ${instruction}`);
@@ -974,7 +1006,7 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
         const yearRows = (enYearExchangeRateRows && (
             enYearExchangeRateRows[year]
             || enYearExchangeRateRows['_default']
-            || enYearExchangeRateRows[Object.keys(enYearExchangeRateRows)[0]]
+            || Object.values(enYearExchangeRateRows).find(rows => rows && rows.eurRow)
         ));
         if (!yearRows || !yearRows.eurRow) return null;
         return `'${EN.sheet}'!${xl.getExcelCellRef(yearRows.eurRow, 2)}`;

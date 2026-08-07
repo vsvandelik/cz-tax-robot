@@ -8,6 +8,7 @@ const {
     recordExcelGenerationFailure,
     buildJsonOutput,
     buildExchangeRatesForYears,
+    getCurrencyRequirementsForYears,
     resolveXlsxResponse,
 } = require('../serverHelpers');
 const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
@@ -1233,6 +1234,321 @@ describe('serverHelpers', () => {
             exchangeRatesForYears['2025'].usdCzk = 1;
 
             expect(config['2025'].usdCzk).toBe(21.84);
+        });
+
+        // Only the currencies a year actually converts may drive its warnings: a crypto-only year
+        // must not be reported as unusable because the USD rate is missing, and a Degiro/COI-only
+        // year converts nothing at all.
+        describe('currency relevance', () => {
+            const REQUIRE = (needsUsd, needsEur) => ({ needsUsd, needsEur });
+
+            it('should carry the per-year currency requirements to the generator', () => {
+                const { exchangeRatesForYears } = buildExchangeRatesForYears(
+                    CONFIGURED_RATES,
+                    ['2025'],
+                    { '2025': REQUIRE(true, false) }
+                );
+
+                expect(exchangeRatesForYears['2025'].needsUsd).toBe(true);
+                expect(exchangeRatesForYears['2025'].needsEur).toBe(false);
+            });
+
+            it('should default to requiring both currencies when no requirements are supplied', () => {
+                const { exchangeRatesForYears } = buildExchangeRatesForYears(CONFIGURED_RATES, ['2025']);
+
+                expect(exchangeRatesForYears['2025'].needsUsd).toBe(true);
+                expect(exchangeRatesForYears['2025'].needsEur).toBe(true);
+            });
+
+            it('should default to requiring both currencies for a year absent from the requirements map', () => {
+                const { exchangeRatesForYears } = buildExchangeRatesForYears(
+                    CONFIGURED_RATES,
+                    ['2025'],
+                    {}
+                );
+
+                expect(exchangeRatesForYears['2025'].needsUsd).toBe(true);
+                expect(exchangeRatesForYears['2025'].needsEur).toBe(true);
+            });
+
+            it('should not warn about an unknown USD rate for a year that only converts EUR', () => {
+                const { warnings } = buildExchangeRatesForYears(
+                    { '2023': { usdCzk: 'unknown', eurCzk: 24.0 } },
+                    ['2023'],
+                    { '2023': REQUIRE(false, true) }
+                );
+
+                expect(warnings).toEqual([]);
+            });
+
+            it('should not warn about an unknown EUR rate for a year that only converts USD', () => {
+                const { warnings } = buildExchangeRatesForYears(
+                    { '2023': { usdCzk: 22.0, eurCzk: 'unknown' } },
+                    ['2023'],
+                    { '2023': REQUIRE(true, false) }
+                );
+
+                expect(warnings).toEqual([]);
+            });
+
+            it('should warn about an unknown EUR rate for a year that converts EUR', () => {
+                const { warnings } = buildExchangeRatesForYears(
+                    { '2023': { usdCzk: 22.0, eurCzk: 'unknown' } },
+                    ['2023'],
+                    { '2023': REQUIRE(false, true) }
+                );
+
+                expect(warnings).toHaveLength(1);
+                expect(warnings[0]).toContain('2023');
+            });
+
+            it('should not warn for a year that requires no conversion at all', () => {
+                const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(
+                    { '2023': { usdCzk: 'unknown', eurCzk: 'unknown' } },
+                    ['2023'],
+                    { '2023': REQUIRE(false, false) }
+                );
+
+                expect(warnings).toEqual([]);
+                expect(exchangeRatesForYears['2023']).toMatchObject({ needsUsd: false, needsEur: false });
+            });
+
+            it('should not warn for a year missing from config that requires no conversion', () => {
+                const { warnings } = buildExchangeRatesForYears(
+                    CONFIGURED_RATES,
+                    ['2019'],
+                    { '2019': REQUIRE(false, false) }
+                );
+
+                expect(warnings).toEqual([]);
+            });
+
+            it('should still warn for a year missing from config when a conversion is required', () => {
+                const { warnings } = buildExchangeRatesForYears(
+                    CONFIGURED_RATES,
+                    ['2019'],
+                    { '2019': REQUIRE(false, true) }
+                );
+
+                expect(warnings).toHaveLength(1);
+                expect(warnings[0]).toContain('2019');
+            });
+
+            // The warnings are shown to the taxpayer in the browser, not to the maintainer.
+            it('should not tell the end user to edit config.json', () => {
+                const { warnings } = buildExchangeRatesForYears(CONFIGURED_RATES, ['2023']);
+
+                expect(warnings).toHaveLength(1);
+                expect(warnings[0]).not.toContain('config.json');
+                expect(warnings[0].toLowerCase()).toContain('before filing');
+            });
+        });
+    });
+
+    // Which currency a tax year actually needs is decided by the data, not by the presence of a
+    // Degiro report: Degiro amounts are already CZK, and crypto is the only EUR-denominated source.
+    describe('getCurrencyRequirementsForYears', () => {
+        const emptyData = (overrides = {}) => ({
+            stocks: [],
+            dividends: [],
+            esppStocks: [],
+            coi: null,
+            crypto: null,
+            ...overrides,
+        });
+
+        it('should require USD for Fidelity stocks in a selected year', () => {
+            const data = emptyData({
+                stocks: [{ date: '03-15-2025', source: 'Fidelity' }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: true, needsEur: false },
+            });
+        });
+
+        it('should require USD for Fidelity dividends in a selected year', () => {
+            const data = emptyData({
+                dividends: [{ date: '06-15-2025', source: 'Fidelity' }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: true, needsEur: false },
+            });
+        });
+
+        it('should require USD for ESPP purchases in a selected year', () => {
+            const data = emptyData({
+                esppStocks: [{ date: '01-12-2025', source: 'Fidelity' }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: true, needsEur: false },
+            });
+        });
+
+        it('should require USD for Morgan Stanley stocks in a selected year', () => {
+            const data = emptyData({
+                stocks: [{ date: '03-15-2025', source: 'MorganStanley' }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025']))
+                .toEqual({ '2025': { needsUsd: true, needsEur: false } });
+        });
+
+        // Degiro statements are already denominated in CZK — the generator copies them through
+        // without touching an exchange rate, so they can never make a currency relevant.
+        it('should require neither currency for Degiro-only dividends', () => {
+            const data = emptyData({
+                dividends: [{ date: '06-15-2025', source: 'Degiro' }],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should not let Degiro entries mask a real USD requirement in the same year', () => {
+            const data = emptyData({
+                dividends: [
+                    { date: '06-15-2025', source: 'Degiro' },
+                    { date: '07-15-2025', source: 'Fidelity' },
+                ],
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: true, needsEur: false },
+            });
+        });
+
+        // Crypto is the actual EUR consumer: Koinly FIFO values are EUR-denominated.
+        it('should require EUR for crypto capital-gain transactions of a selected year', () => {
+            const data = emptyData({
+                crypto: {
+                    transactions: [{ dateSold: '01-09-2025', dateAcquired: '02-20-2024', gain: 100 }],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: true },
+            });
+        });
+
+        it('should require EUR for crypto income transactions of a selected year', () => {
+            const data = emptyData({
+                crypto: {
+                    transactions: [],
+                    incomeTransactions: [{ date: '02-16-2025', value: 3.57 }],
+                },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: true },
+            });
+        });
+
+        it('should require both currencies when USD stocks and crypto share a year', () => {
+            const data = emptyData({
+                stocks: [{ date: '03-15-2025', source: 'Fidelity' }],
+                crypto: {
+                    transactions: [{ dateSold: '01-09-2025', dateAcquired: '02-20-2024', gain: 100 }],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: true, needsEur: true },
+            });
+        });
+
+        it('should resolve requirements per year, not for the whole selection', () => {
+            const data = emptyData({
+                stocks: [{ date: '03-15-2024', source: 'Fidelity' }],
+                dividends: [{ date: '06-15-2025', source: 'Degiro' }],
+                crypto: {
+                    transactions: [{ dateSold: '01-09-2025', dateAcquired: '02-20-2024', gain: 100 }],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2024', '2025'])).toEqual({
+                '2024': { needsUsd: true, needsEur: false },
+                '2025': { needsUsd: false, needsEur: true },
+            });
+        });
+
+        it('should require neither currency for a COI-only year', () => {
+            const data = emptyData({ coi: { year: '2025', grossIncome: 1000000 } });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should ignore entries outside the selected years', () => {
+            const data = emptyData({
+                stocks: [{ date: '03-15-2024', source: 'Fidelity' }],
+                crypto: {
+                    transactions: [{ dateSold: '01-09-2024', dateAcquired: '02-20-2023', gain: 100 }],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should return an entry for every selected year even with no data at all', () => {
+            expect(getCurrencyRequirementsForYears(emptyData(), ['2024', '2025'])).toEqual({
+                '2024': { needsUsd: false, needsEur: false },
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should not throw when the entry arrays are missing entirely', () => {
+            expect(() => getCurrencyRequirementsForYears({}, ['2025'])).not.toThrow();
+            expect(getCurrencyRequirementsForYears({}, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should not throw for null/undefined data or a missing selection', () => {
+            expect(getCurrencyRequirementsForYears(null, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+            expect(getCurrencyRequirementsForYears(undefined, undefined)).toEqual({});
+            expect(getCurrencyRequirementsForYears({ stocks: null, crypto: null }, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should not throw for entries without a usable date', () => {
+            const data = emptyData({
+                stocks: [{ source: 'Fidelity' }, { date: null, source: 'Fidelity' }],
+                dividends: [null],
+                esppStocks: [{ date: undefined, source: 'Fidelity' }],
+                crypto: {
+                    transactions: [{ dateAcquired: '01-01-2025' }, null],
+                    incomeTransactions: [{ value: 1 }],
+                },
+            });
+
+            expect(() => getCurrencyRequirementsForYears(data, ['2025'])).not.toThrow();
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: false },
+            });
+        });
+
+        it('should tolerate crypto without an incomeTransactions array', () => {
+            const data = emptyData({
+                crypto: { transactions: [{ dateSold: '01-09-2025', gain: 1 }] },
+            });
+
+            expect(getCurrencyRequirementsForYears(data, ['2025'])).toEqual({
+                '2025': { needsUsd: false, needsEur: true },
+            });
         });
     });
 });

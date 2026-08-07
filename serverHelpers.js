@@ -146,6 +146,51 @@ function recordExcelGenerationFailure(report, error) {
     report.status.excel = hasUsablePreviousWorkbook ? 'done' : 'failed';
 }
 
+// Which currency a tax year actually converts is decided by the data, not by which parsers ran.
+// Degiro statements are already denominated in CZK and the generator copies them through without
+// touching a rate, so they can never make USD relevant; crypto (Koinly FIFO) is the only
+// EUR-denominated source. Deriving this per year is what keeps the workbook from demanding a rate
+// it never uses — and from certifying a year whose only real currency has no usable rate.
+// Everything here tolerates missing arrays, null entries and unreadable dates: one unusable row
+// must never abort the requirement scan for the whole selection.
+const CZK_DENOMINATED_SOURCE = 'Degiro';
+
+function getCurrencyRequirementsForYears(filtered, selectedYears) {
+    const years = Array.isArray(selectedYears) ? selectedYears : [];
+    const data = filtered || {};
+    const requirements = {};
+    years.forEach(year => {
+        requirements[year] = { needsUsd: false, needsEur: false };
+    });
+
+    const mark = (entry, dateField, currency) => {
+        if (!entry) {
+            return;
+        }
+        const year = getYearFromDate(entry[dateField]);
+        if (year && requirements[year]) {
+            requirements[year][currency] = true;
+        }
+    };
+
+    const asArray = value => (Array.isArray(value) ? value : []);
+
+    [data.stocks, data.dividends, data.esppStocks].forEach(entries => {
+        asArray(entries).forEach(entry => {
+            if (!entry || entry.source === CZK_DENOMINATED_SOURCE) {
+                return;
+            }
+            mark(entry, 'date', 'needsUsd');
+        });
+    });
+
+    const crypto = data.crypto || {};
+    asArray(crypto.transactions).forEach(tx => mark(tx, 'dateSold', 'needsEur'));
+    asArray(crypto.incomeTransactions).forEach(tx => mark(tx, 'date', 'needsEur'));
+
+    return requirements;
+}
+
 // Builds the per-year exchange-rate objects the excel generator consumes, plus the user-facing
 // warnings for years that cannot be converted. Rates and the GFŘ instruction that published them
 // belong to the same tax year, so the instruction travels with the rates instead of being looked
@@ -153,22 +198,39 @@ function recordExcelGenerationFailure(report, error) {
 // rates converts to 0 and carries no instruction — there is nothing to cite, and the workbook
 // warns instead. A blank instruction is treated as absent so the workbook never cites an empty
 // pokyn.
-function buildExchangeRatesForYears(exchangeRatesConfig, selectedYears) {
+//
+// `requirementsByYear` (from getCurrencyRequirementsForYears) says which currencies a year really
+// converts; it travels with the rates so the generator can create only the rate rows a year uses.
+// Warnings are raised only for a currency the year actually needs, so a crypto-only year is not
+// declared unusable over a missing USD rate, and a Degiro/COI-only year is not warned about at
+// all. A caller that supplies no requirements (or omits a selected year from them) keeps the
+// previous conservative behaviour: both currencies are treated as required.
+function buildExchangeRatesForYears(exchangeRatesConfig, selectedYears, requirementsByYear) {
     const rateConfig = exchangeRatesConfig || {};
+    const requirements = requirementsByYear || {};
     const exchangeRatesForYears = {};
     const warnings = [];
 
     selectedYears.forEach(year => {
+        const requirement = requirements[year];
+        const needsUsd = requirement ? !!requirement.needsUsd : true;
+        const needsEur = requirement ? !!requirement.needsEur : true;
+        const needsConversion = needsUsd || needsEur;
+
         const rates = rateConfig[year];
         if (!rates) {
-            exchangeRatesForYears[year] = { usdCzk: 0, eurCzk: 0 };
-            warnings.push(`No exchange rate configured for year ${year}. CZK values will be 0.`);
+            exchangeRatesForYears[year] = { usdCzk: 0, eurCzk: 0, needsUsd, needsEur };
+            if (needsConversion) {
+                warnings.push(`No exchange rate configured for year ${year}. CZK values will be 0.`);
+            }
             return;
         }
 
-        const usd = rates.usdCzk === 'unknown' ? 0 : rates.usdCzk;
-        const eur = rates.eurCzk === 'unknown' ? 0 : rates.eurCzk;
-        const yearRates = { usdCzk: usd, eurCzk: eur };
+        const usdUnknown = rates.usdCzk === 'unknown';
+        const eurUnknown = rates.eurCzk === 'unknown';
+        const usd = usdUnknown ? 0 : rates.usdCzk;
+        const eur = eurUnknown ? 0 : rates.eurCzk;
+        const yearRates = { usdCzk: usd, eurCzk: eur, needsUsd, needsEur };
 
         const instruction = typeof rates.gfrInstruction === 'string' ? rates.gfrInstruction.trim() : '';
         if (instruction !== '') {
@@ -177,8 +239,8 @@ function buildExchangeRatesForYears(exchangeRatesConfig, selectedYears) {
 
         exchangeRatesForYears[year] = yearRates;
 
-        if (rates.usdCzk === 'unknown' || rates.eurCzk === 'unknown') {
-            warnings.push(`Exchange rate for year ${year} is unknown. CZK values for that year will be 0. Please update config.json.`);
+        if ((needsUsd && usdUnknown) || (needsEur && eurUnknown)) {
+            warnings.push(`Exchange rate for year ${year} is unknown. CZK values for that year will be 0. Verify the official annual unified exchange rate for that year before filing.`);
         }
     });
 
@@ -236,5 +298,6 @@ module.exports = {
     recordExcelGenerationFailure,
     buildJsonOutput,
     buildExchangeRatesForYears,
+    getCurrencyRequirementsForYears,
     resolveXlsxResponse,
 };

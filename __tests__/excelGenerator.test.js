@@ -880,5 +880,247 @@ describe('excelGenerator', () => {
             )).toBe(true);
         });
     });
+
+    // ── Per-year currency relevance ──────────────────────────────────────────
+    // A tax year may need USD (Fidelity/Morgan Stanley), EUR (crypto), both, or neither
+    // (Degiro/COI only — those amounts are already CZK). The workbook must create only the rate
+    // rows a year actually converts with, and may only certify a GFŘ instruction for a year whose
+    // *required* rates are usable.
+    describe('per-year currency relevance', () => {
+        const EN_SHEET = 'English fixed USD-CZK';
+        const CZ_SHEET = 'Česky roční USD-CZK';
+        const CRYPTO_SHEET = 'Crypto Gains';
+        const EN_INSTR = 'Tax Form Instructions';
+        const CZ_INSTR = 'Pokyny k daňovému přiznání';
+
+        const noConversionEn = year =>
+            `${year}: no foreign-currency conversion is required for this tax year — all amounts are already in CZK.`;
+        const noConversionCz = year =>
+            `${year}: pro toto zdaňovací období není nutný přepočet cizí měny — všechny částky jsou již v CZK.`;
+        const doNotFileEn = year =>
+            `${year}: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.`;
+        const verifyEn = year =>
+            `${year}: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.`;
+
+        /** Formula of the cell in column B on the row whose column A holds `label`. */
+        const formulaBesideLabel = (wb, sheetName, label) => {
+            const addr = findCellAddr(wb, sheetName, label);
+            return addr ? getCellFormula(wb, sheetName, `B${rowOf(addr)}`) : null;
+        };
+
+        const cryptoOnlyInput = (year, rates) => ({
+            inputs: { exchangeRatesForYears: { [year]: rates }, hasEurEntries: true },
+            stocks: [],
+            dividends: [],
+            esppStocks: [],
+            coi: null,
+            crypto: {
+                transactions: [{
+                    dateSold: `06-09-${year}`, dateAcquired: `02-20-${Number(year) - 1}`,
+                    asset: 'ETH', amount: 1.5, cost: 1000, proceeds: 2000, gain: 1000,
+                }],
+                incomeTransactions: [{ date: `02-16-${year}`, asset: 'ADA', amount: 4.8, value: 3.57, type: 'Reward' }],
+            },
+        });
+
+        const usdOnlyInput = (year, rates) => ({
+            inputs: { exchangeRatesForYears: { [year]: rates }, hasEurEntries: false },
+            stocks: [{ date: `03-15-${year}`, amount: 10, pricePerUnit: 150, price: 1500, source: 'Fidelity' }],
+            dividends: [{ date: `06-15-${year}`, amount: 85, tax: 12.75, source: 'Fidelity' }],
+            esppStocks: [{ date: `01-12-${year}`, amount: 11, pricePerUnit: 12, price: 132, gainFromPurchase: 14.67, source: 'Fidelity' }],
+            coi: null,
+        });
+
+        const czkOnlyInput = (year, rates) => ({
+            inputs: { exchangeRatesForYears: { [year]: rates }, hasEurEntries: false },
+            stocks: [],
+            dividends: [{ date: `06-15-${year}`, amount: 4200, tax: 630, source: 'Degiro' }],
+            esppStocks: [],
+            coi: {
+                employer: 'Microsoft s.r.o.', year, grossIncome: 1000000, incomePaid: 1000000,
+                months: '01 02 03 04 05 06 07 08 09 10 11 12', backpay: 0, taxBase: 1000000,
+                taxAdvanceFromIncome: 150000, taxAdvanceFromBackpay: 0, totalTaxAdvance: 150000,
+                taxBonuses: 0, employerContributions: 0,
+            },
+        });
+
+        // The Critical scenario: crypto-only year with a configured EUR rate and no USD rate.
+        // The workbook used to demand USD, decide the year was unconvertible and still multiply
+        // every crypto formula by 0 — or, worse, print a clean GFŘ citation over zeroed values.
+        describe('crypto-only year (EUR needed, USD not)', () => {
+            const rates = { usdCzk: 0, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: false, needsEur: true };
+
+            it('should create an EUR-CZK rate row for the year', () => {
+                const wb = generate(cryptoOnlyInput('2025', rates));
+
+                expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2025)')).toBe(true);
+                expect(hasStringInSheet(wb, CZ_SHEET, 'Kurz EUR-CZK (2025)')).toBe(true);
+            });
+
+            it('should not create a USD-CZK rate row for a year that converts no USD', () => {
+                const wb = generate(cryptoOnlyInput('2025', rates));
+
+                expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2025)')).toBe(false);
+            });
+
+            it('should convert crypto capital gains through the configured EUR rate, never by zero', () => {
+                const wb = generate(cryptoOnlyInput('2025', rates));
+
+                ['Total Proceeds (CZK)', 'Total Acquisition Cost (CZK)'].forEach(label => {
+                    const formula = formulaBesideLabel(wb, CRYPTO_SHEET, label);
+                    expect(formula).toBeTruthy();
+                    expect(formula).toContain(`'${EN_SHEET}'!`);
+                    expect(formula).not.toMatch(/\*0$/);
+                });
+            });
+
+            it('should convert crypto income through the configured EUR rate, never by zero', () => {
+                const wb = generate(cryptoOnlyInput('2025', rates));
+
+                const formula = formulaBesideLabel(wb, CRYPTO_SHEET, 'Total Income (CZK)');
+                expect(formula).toBeTruthy();
+                expect(formula).toContain(`'${EN_SHEET}'!`);
+                expect(formula).not.toMatch(/\*0$/);
+            });
+
+            it('should cite the GFŘ instruction even though the USD rate is zero', () => {
+                const wb = generate(cryptoOnlyInput('2025', rates));
+
+                expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(true);
+                expect(hasStringInSheet(wb, CZ_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, doNotFileEn('2025'))).toBe(false);
+            });
+
+            it('should refuse to certify a crypto-only year whose EUR rate is missing', () => {
+                const wb = generate(cryptoOnlyInput('2025', {
+                    usdCzk: 21.84, eurCzk: 0, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: false, needsEur: true,
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, doNotFileEn('2025'))).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(false);
+            });
+        });
+
+        describe('USD-only year (USD needed, EUR not)', () => {
+            it('should cite the instruction when USD is usable even if the EUR rate is zero', () => {
+                const wb = generate(usdOnlyInput('2025', {
+                    usdCzk: 21.84, eurCzk: 0, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: true, needsEur: false,
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(true);
+                expect(hasStringInSheet(wb, CZ_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, doNotFileEn('2025'))).toBe(false);
+            });
+
+            it('should not create an EUR-CZK rate row for a year that converts no EUR', () => {
+                const wb = generate(usdOnlyInput('2025', {
+                    usdCzk: 21.84, eurCzk: 0, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: true, needsEur: false,
+                }));
+
+                expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2025)')).toBe(true);
+                expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2025)')).toBe(false);
+            });
+
+            it('should still refuse to certify a USD-only year whose USD rate is missing', () => {
+                const wb = generate(usdOnlyInput('2025', {
+                    usdCzk: 0, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: true, needsEur: false,
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, doNotFileEn('2025'))).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(false);
+            });
+        });
+
+        describe('year that converts nothing (Degiro / COI only)', () => {
+            const rates = { usdCzk: 0, eurCzk: 0, needsUsd: false, needsEur: false };
+
+            it('should state that no foreign-currency conversion is required, in EN and CZ', () => {
+                const wb = generate(czkOnlyInput('2023', rates));
+
+                expect(hasStringInSheet(wb, EN_INSTR, noConversionEn('2023'))).toBe(true);
+                expect(hasStringInSheet(wb, CZ_INSTR, noConversionCz('2023'))).toBe(true);
+            });
+
+            it('should not warn that the year cannot be filed and not demand a rate check', () => {
+                const wb = generate(czkOnlyInput('2023', rates));
+
+                expect(hasStringInSheet(wb, EN_INSTR, doNotFileEn('2023'))).toBe(false);
+                expect(hasStringInSheet(wb, EN_INSTR, verifyEn('2023'))).toBe(false);
+            });
+
+            it('should not cite a GFŘ instruction for a year that converts nothing', () => {
+                const wb = generate(czkOnlyInput('2025', {
+                    usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: false, needsEur: false,
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(false);
+                expect(hasStringInSheet(wb, EN_INSTR, noConversionEn('2025'))).toBe(true);
+            });
+
+            it('should create no exchange rate rows at all for such a year', () => {
+                const wb = generate(czkOnlyInput('2023', rates));
+
+                expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2023)')).toBe(false);
+                expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2023)')).toBe(false);
+            });
+        });
+
+        it('should judge every selected year on its own required currencies', () => {
+            const wb = generate({
+                inputs: {
+                    exchangeRatesForYears: {
+                        // crypto-only year: EUR is usable, the missing USD rate is irrelevant
+                        '2024': { usdCzk: 0, eurCzk: 25.16, gfrInstruction: 'Pokyn GFŘ-D-66', needsUsd: false, needsEur: true },
+                        // stock year: USD is missing, so it cannot be filed as-is
+                        '2025': { usdCzk: 0, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: true, needsEur: false },
+                        // Degiro-only year: nothing to convert
+                        '2023': { usdCzk: 0, eurCzk: 0, needsUsd: false, needsEur: false },
+                    },
+                    hasEurEntries: true,
+                },
+                stocks: [{ date: '03-15-2025', amount: 10, pricePerUnit: 150, price: 1500, source: 'Fidelity' }],
+                dividends: [{ date: '06-15-2023', amount: 4200, tax: 630, source: 'Degiro' }],
+                esppStocks: [],
+                coi: null,
+                crypto: {
+                    transactions: [{
+                        dateSold: '06-09-2024', dateAcquired: '02-20-2023',
+                        asset: 'ETH', amount: 1.5, cost: 1000, proceeds: 2000, gain: 1000,
+                    }],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(hasStringInSheet(wb, EN_INSTR, '2024: Pokyn GFŘ-D-66')).toBe(true);
+            expect(hasStringInSheet(wb, EN_INSTR, doNotFileEn('2025'))).toBe(true);
+            expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(false);
+            expect(hasStringInSheet(wb, EN_INSTR, noConversionEn('2023'))).toBe(true);
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2024)')).toBe(true);
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2025)')).toBe(true);
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2024)')).toBe(false);
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2023)')).toBe(false);
+        });
+
+        // Callers that predate the per-year requirements (and the excelTest smoke run) must keep
+        // the previous conservative behaviour: USD always, EUR when hasEurEntries says so.
+        it('should fall back to requiring USD when no requirement metadata is present', () => {
+            const wb = generate(usdOnlyInput('2025', { usdCzk: 21.84, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75' }));
+
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2025)')).toBe(true);
+            expect(hasStringInSheet(wb, EN_INSTR, '2025: Pokyn GFŘ-D-75')).toBe(true);
+        });
+
+        it('should fall back to requiring EUR when no requirement metadata is present and hasEurEntries is unset', () => {
+            const wb = generate({
+                inputs: { exchangeRatesForYears: { '2025': { usdCzk: 21.84, eurCzk: 24.66 } } },
+                stocks: [{ date: '03-15-2025', amount: 10, pricePerUnit: 150, price: 1500, source: 'Fidelity' }],
+                dividends: [],
+                esppStocks: [],
+            });
+
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2025)')).toBe(true);
+            expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2025)')).toBe(true);
+        });
+    });
 });
 

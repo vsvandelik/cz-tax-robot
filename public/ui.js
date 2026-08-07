@@ -245,7 +245,7 @@ UI.setupStatusPage = () => {
         yearWarning.style.color = '#333';
         let yearInfo = 'Report generated for year(s): ' + selectedStr;
         if (result.hasEurEntries) {
-          yearInfo += ' (includes Degiro EUR entries)';
+          yearInfo += ' (includes EUR-denominated entries)';
         }
         yearWarning.innerHTML = yearInfo;
 

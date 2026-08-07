@@ -221,6 +221,7 @@ const {
     recordExcelGenerationFailure,
     buildJsonOutput,
     buildExchangeRatesForYears,
+    getCurrencyRequirementsForYears,
     resolveXlsxResponse,
 } = require('./serverHelpers');
 
@@ -275,19 +276,24 @@ app.post('/status/:token/select-years', (req, res) => {
 
         const filtered = filterByYears(report.output.excelRaw, selectedYears);
 
-        // Build per-year exchange rates (and the GFŘ instruction that published them) for the
-        // excel generator.
-        const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(config.exchangeRates, selectedYears);
+        // Which currency each selected year actually converts, decided by the data: Degiro
+        // amounts are already CZK, and crypto is the only EUR-denominated source. The workbook
+        // may only create — and may only be judged against — the rates a year really uses.
+        const currencyRequirementsByYear = getCurrencyRequirementsForYears(filtered, selectedYears);
 
-        // Check if any Degiro entries exist (they use EUR rates)
-        const hasEurEntries = filtered.dividends.some(d => d.source === 'Degiro')
-            || filtered.stocks.some(s => s.source === 'Degiro');
+        // Build per-year exchange rates (and the GFŘ instruction that published them) for the
+        // excel generator, warning only about currencies the selected years actually need.
+        const { exchangeRatesForYears, warnings } = buildExchangeRatesForYears(config.exchangeRates, selectedYears, currencyRequirementsByYear);
+
+        // EUR-denominated data means crypto, not Degiro: a Degiro-only report converts nothing.
+        const hasEurEntries = Object.values(currencyRequirementsByYear).some(requirement => requirement.needsEur);
 
         filtered.inputs = {
             ...filtered.inputs,
             exchangeRatesForYears,
             getExchangeRateForDay,
             hasEurEntries,
+            currencyRequirementsByYear,
         };
 
         generateAndStoreExcel(report, filtered, generate);
