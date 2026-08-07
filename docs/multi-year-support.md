@@ -70,6 +70,9 @@ Year-related logic was extracted to `serverHelpers.js`:
 - `getFoundYears(excelRaw)` — Returns sorted array of unique years found across all entries
 - `filterByYears(excelRaw, selectedYears)` — Filters stocks, dividends, and ESPP entries to selected years only
 - `getESPPCount(excelRaw, selectedYears)` — Counts ESPP entries for the selected years
+- `generateAndStoreExcel(report, filtered, generateExcel)` — Stores the filtered data as `output.excelSelected` and the workbook as `output.excel`, only after generation succeeds. `output.excelRaw` (the pristine prepared data) is never overwritten, so a retry can widen the year selection. A failure records `output.excelError` and leaves the previous workbook/selection intact; the next success clears it.
+- `buildJsonOutput(output)` — Shapes `output` for the JSON download. `excelRaw` exposes `excelSelected` once a generation succeeded, and the pristine `excelRaw` while awaiting year selection. The workbook and `excelError` are never serialized.
+- `resolveXlsxResponse(report)` — Decides the xlsx download: `404` when the report is gone, `409 {error:'Report not generated yet'}` when no writable workbook exists, otherwise the workbook to stream.
 
 ### Report Cleanup
 

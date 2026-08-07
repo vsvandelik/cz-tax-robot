@@ -234,7 +234,7 @@ UI.setupStatusPage = () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ selectedYears })
     })
-      .then(Http.readJsonResponse)
+      .then(response => Http.readJsonResponse(response, 'Failed to generate report'))
       .then(result => {
         spanGenerating.style.display = 'none';
         divYearSelection.style.display = 'none';

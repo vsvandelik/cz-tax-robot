@@ -180,7 +180,7 @@ const enqueueReportsProcessing = (files) => {
                 console.log('Error: ', e);
 
                 report.status.excel = 'failed';
-                report.output.excel = e.message;
+                report.output.excelError = e.message;
 
                 throw e;
             });
@@ -216,6 +216,8 @@ const {
     filterByYears,
     sendExcelGenerationError,
     generateAndStoreExcel,
+    buildJsonOutput,
+    resolveXlsxResponse,
 } = require('./serverHelpers');
 
 app.get('/api/config', (req, res) => {
@@ -243,15 +245,7 @@ app.get('/status/:token/json', (req, res) => {
         res.json({
             ...report,
             files: report.files.map(({ buffer, ...fileInfo}) => fileInfo),
-            output: {
-                fidelity: report.output.fidelity,
-                morganStanley: report.output.morganStanley,
-                morganStanleyNew: report.output.morganStanleyNew,
-                degiro: report.output.degiro,
-                coi: report.output.coi,
-                crypto: report.output.crypto,
-                excelRaw: report.output.excelRaw
-            }
+            output: buildJsonOutput(report.output)
         })
     } else {
         res.status(404).json({ error: 'Report not found' });
@@ -321,19 +315,21 @@ app.post('/status/:token/select-years', (req, res) => {
     } catch (e) {
         console.log('Error generating excel:', e);
         report.status.excel = 'failed';
-        report.output.excel = e.message;
+        // Diagnostics only: output.excel keeps whatever workbook a previous run produced, so a
+        // failed attempt never removes a report the user could already download.
+        report.output.excelError = e.message;
         return sendExcelGenerationError(res, e);
     }
 });
 
 app.get('/status/:token/xlsx', (req, res) => {
-    const report = getReport(req.params.token);
+    const decision = resolveXlsxResponse(getReport(req.params.token));
 
-    if (report) {
-        report.output.excel.write('report.xlsx', res);
-    } else {
-        res.status(404).json({ error: 'Report not found' });
+    if (decision.type === 'ready') {
+        return decision.workbook.write('report.xlsx', res);
     }
+
+    return res.status(decision.status).json({ error: decision.error });
 });
 
 app.get('/status/:token', (req, res) => {

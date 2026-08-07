@@ -5,6 +5,8 @@ const {
     filterByYears,
     sendExcelGenerationError,
     generateAndStoreExcel,
+    buildJsonOutput,
+    resolveXlsxResponse,
 } = require('../serverHelpers');
 const { INVALID_ESPP_GAIN } = require('../esppGainValidator');
 
@@ -784,11 +786,12 @@ describe('serverHelpers', () => {
     });
 
     describe('generateAndStoreExcel', () => {
-        // Regression coverage for the retry flow: a failed generation attempt must leave the
-        // report's original excelRaw/excel untouched so the user can fix inputs (e.g. deselect a
-        // year) and retry without the report being left in a half-mutated, unrecoverable state.
-        it('should assign excelRaw and excel only after the generator succeeds', () => {
-            const report = { output: { excelRaw: 'original-raw', excel: 'original-excel' } };
+        // Regression coverage for the retry flow: the pristine excelRaw prepared once per upload
+        // must stay untouched so a later attempt can widen the year selection, and a failed
+        // generation must leave the previously generated workbook/selection intact.
+        it('should store the filtered data as excelSelected and the workbook as excel', () => {
+            const pristineRaw = { stocks: [], dividends: [], esppStocks: [] };
+            const report = { output: { excelRaw: pristineRaw, excel: {} } };
             const filtered = { stocks: [], dividends: [], esppStocks: [] };
             const workbook = { write: jest.fn() };
             const generateExcel = jest.fn().mockReturnValue(workbook);
@@ -797,14 +800,45 @@ describe('serverHelpers', () => {
 
             expect(generateExcel).toHaveBeenCalledWith(filtered);
             expect(result).toBe(workbook);
-            expect(report.output.excelRaw).toBe(filtered);
+            expect(report.output.excelSelected).toBe(filtered);
             expect(report.output.excel).toBe(workbook);
         });
 
-        it('should leave the original excelRaw and excel untouched when the generator throws', () => {
-            const originalRaw = { stocks: [], dividends: [], esppStocks: [] };
+        it('should never overwrite the pristine excelRaw', () => {
+            const pristineRaw = { stocks: [{ date: '01-01-2024' }], dividends: [], esppStocks: [] };
+            const report = { output: { excelRaw: pristineRaw, excel: {} } };
+            const filtered = { stocks: [], dividends: [], esppStocks: [] };
+
+            generateAndStoreExcel(report, filtered, () => ({ write: jest.fn() }));
+
+            expect(report.output.excelRaw).toBe(pristineRaw);
+        });
+
+        it('should clear a previously recorded excelError on a successful generation', () => {
+            const report = {
+                output: {
+                    excelRaw: { stocks: [], dividends: [], esppStocks: [] },
+                    excel: {},
+                    excelError: 'previous failure',
+                },
+            };
+
+            generateAndStoreExcel(report, { stocks: [] }, () => ({ write: jest.fn() }));
+
+            expect(report.output.excelError).toBeNull();
+        });
+
+        it('should preserve the previous workbook, selection and raw data when the generator throws', () => {
+            const originalRaw = { stocks: [{ date: '01-01-2024' }], dividends: [], esppStocks: [] };
+            const originalSelected = { stocks: [], dividends: [], esppStocks: [] };
             const originalExcel = { write: jest.fn() };
-            const report = { output: { excelRaw: originalRaw, excel: originalExcel } };
+            const report = {
+                output: {
+                    excelRaw: originalRaw,
+                    excelSelected: originalSelected,
+                    excel: originalExcel,
+                },
+            };
             const filtered = { stocks: [{ date: '01-01-2025' }], dividends: [], esppStocks: [] };
             const error = new Error('generation failed');
             const generateExcel = jest.fn().mockImplementation(() => { throw error; });
@@ -812,7 +846,168 @@ describe('serverHelpers', () => {
             expect(() => generateAndStoreExcel(report, filtered, generateExcel)).toThrow(error);
 
             expect(report.output.excelRaw).toBe(originalRaw);
+            expect(report.output.excelSelected).toBe(originalSelected);
             expect(report.output.excel).toBe(originalExcel);
+        });
+
+        it('should record the failure message as excelError without touching excel', () => {
+            const originalExcel = { write: jest.fn() };
+            const report = { output: { excelRaw: {}, excel: originalExcel } };
+            const generateExcel = () => { throw new Error('Invalid ESPP gain'); };
+
+            expect(() => generateAndStoreExcel(report, {}, generateExcel)).toThrow('Invalid ESPP gain');
+
+            expect(report.output.excelError).toBe('Invalid ESPP gain');
+            expect(report.output.excel).toBe(originalExcel);
+        });
+
+        // The whole point of keeping excelRaw pristine: the second attempt filters the complete
+        // upload again, so the user can add a year that the first (narrower) run left out.
+        it('should let a repeated generation widen the selected years from the pristine raw data', () => {
+            const pristineRaw = {
+                inputs: {},
+                stocks: [{ date: '03-15-2024' }, { date: '06-15-2025' }],
+                dividends: [],
+                esppStocks: [],
+                coi: null,
+                crypto: null,
+            };
+            const report = { output: { excelRaw: pristineRaw, excel: {} } };
+            const generateExcel = jest.fn(filtered => ({ write: jest.fn(), filtered }));
+
+            generateAndStoreExcel(report, filterByYears(report.output.excelRaw, ['2024']), generateExcel);
+            expect(report.output.excelSelected.stocks).toHaveLength(1);
+
+            generateAndStoreExcel(
+                report,
+                filterByYears(report.output.excelRaw, ['2024', '2025']),
+                generateExcel
+            );
+
+            expect(report.output.excelSelected.stocks).toHaveLength(2);
+            expect(report.output.excelRaw).toBe(pristineRaw);
+        });
+
+        // A failed retry must not cost the user the workbook they already downloaded once, and
+        // the next success must clear the stale diagnostics.
+        it('should keep the previous workbook on a failed retry and clear the error on the next success', () => {
+            const pristineRaw = { inputs: {}, stocks: [], dividends: [], esppStocks: [], coi: null, crypto: null };
+            const report = { output: { excelRaw: pristineRaw, excel: {} } };
+            const firstWorkbook = { write: jest.fn() };
+
+            generateAndStoreExcel(report, filterByYears(pristineRaw, ['2024']), () => firstWorkbook);
+
+            expect(() => generateAndStoreExcel(report, filterByYears(pristineRaw, ['2025']), () => {
+                throw new Error('boom');
+            })).toThrow('boom');
+
+            expect(report.output.excel).toBe(firstWorkbook);
+            expect(report.output.excelError).toBe('boom');
+
+            const secondWorkbook = { write: jest.fn() };
+            generateAndStoreExcel(report, filterByYears(pristineRaw, ['2024']), () => secondWorkbook);
+
+            expect(report.output.excel).toBe(secondWorkbook);
+            expect(report.output.excelError).toBeNull();
+        });
+    });
+
+    describe('buildJsonOutput', () => {
+        const baseOutput = () => ({
+            fidelity: { a: 1 },
+            morganStanley: { b: 2 },
+            morganStanleyNew: { c: 3 },
+            degiro: { d: 4 },
+            coi: { year: '2025' },
+            crypto: { transactions: [] },
+        });
+
+        it('should expose the pristine excelRaw while awaiting year selection', () => {
+            const excelRaw = { stocks: [{ date: '01-01-2024' }] };
+            const output = { ...baseOutput(), excelRaw };
+
+            expect(buildJsonOutput(output).excelRaw).toBe(excelRaw);
+        });
+
+        it('should expose excelSelected as excelRaw after a successful year selection', () => {
+            const excelRaw = { stocks: [{ date: '01-01-2024' }, { date: '01-01-2025' }] };
+            const excelSelected = { stocks: [{ date: '01-01-2025' }] };
+            const output = { ...baseOutput(), excelRaw, excelSelected };
+
+            expect(buildJsonOutput(output).excelRaw).toBe(excelSelected);
+        });
+
+        it('should pass the parser outputs through unchanged', () => {
+            const output = { ...baseOutput(), excelRaw: null };
+
+            expect(buildJsonOutput(output)).toEqual({
+                fidelity: { a: 1 },
+                morganStanley: { b: 2 },
+                morganStanleyNew: { c: 3 },
+                degiro: { d: 4 },
+                coi: { year: '2025' },
+                crypto: { transactions: [] },
+                excelRaw: null,
+            });
+        });
+
+        it('should not leak the internal excel/excelSelected/excelError fields', () => {
+            const output = {
+                ...baseOutput(),
+                excelRaw: {},
+                excelSelected: {},
+                excel: { write: jest.fn() },
+                excelError: 'boom',
+            };
+
+            const json = buildJsonOutput(output);
+
+            expect(json.excel).toBeUndefined();
+            expect(json.excelSelected).toBeUndefined();
+            expect(json.excelError).toBeUndefined();
+        });
+    });
+
+    describe('resolveXlsxResponse', () => {
+        it('should report a 404 when the report is absent', () => {
+            expect(resolveXlsxResponse(undefined)).toEqual({
+                type: 'not-found',
+                status: 404,
+                error: 'Report not found',
+            });
+        });
+
+        it('should report a 409 when no excel output exists yet', () => {
+            expect(resolveXlsxResponse({ output: {} })).toEqual({
+                type: 'not-ready',
+                status: 409,
+                error: 'Report not generated yet',
+            });
+        });
+
+        // The report starts life with `excel: {}` and a failed run leaves the previous value in
+        // place, so "has an excel field" is not the same as "has a writable workbook".
+        it.each([
+            ['an empty placeholder object', {}],
+            ['a plain error string', 'generation failed'],
+            ['null', null],
+            ['an object whose write is not a function', { write: 'nope' }],
+        ])('should report a 409 when output.excel is %s', (_description, excel) => {
+            expect(resolveXlsxResponse({ output: { excel } })).toEqual({
+                type: 'not-ready',
+                status: 409,
+                error: 'Report not generated yet',
+            });
+        });
+
+        it('should report the workbook as ready when it can be written', () => {
+            const workbook = { write: jest.fn() };
+
+            expect(resolveXlsxResponse({ output: { excel: workbook } })).toEqual({
+                type: 'ready',
+                status: 200,
+                workbook,
+            });
         });
     });
 });

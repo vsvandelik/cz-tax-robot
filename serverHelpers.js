@@ -101,17 +101,62 @@ function filterByYears(excelRaw, selectedYears) {
     };
 }
 
-// Assigns report.output.excelRaw/excel only after the generator succeeds. If generateExcel
-// throws (e.g. an invalid ESPP gain), both fields are left exactly as they were so a failed
-// generation attempt can be retried (e.g. after deselecting a year) without the report being
-// stuck in a half-mutated, unrecoverable state.
+// Assigns report.output.excelSelected/excel only after the generator succeeds, and never touches
+// the pristine report.output.excelRaw prepared once per upload: keeping the complete raw data
+// intact is what lets a later attempt widen the year selection. If generateExcel throws (e.g. an
+// invalid ESPP gain), the previously generated workbook and selection are left exactly as they
+// were and the failure is recorded separately as excelError, so a failed retry never costs the
+// user a workbook they already had.
 function generateAndStoreExcel(report, filtered, generateExcel) {
-    const excel = generateExcel(filtered);
+    let excel;
 
-    report.output.excelRaw = filtered;
+    try {
+        excel = generateExcel(filtered);
+    } catch (e) {
+        report.output.excelError = e.message;
+        throw e;
+    }
+
+    report.output.excelSelected = filtered;
     report.output.excel = excel;
+    report.output.excelError = null;
 
     return excel;
+}
+
+// Shapes report.output for the JSON download. The workbook and the failure diagnostics are
+// internal state, so they are never serialized. `excelRaw` keeps its historical meaning for
+// consumers of the download: the data the workbook was built from once a year selection
+// succeeded, and the pristine prepared data while the user is still choosing years.
+function buildJsonOutput(output) {
+    return {
+        fidelity: output.fidelity,
+        morganStanley: output.morganStanley,
+        morganStanleyNew: output.morganStanleyNew,
+        degiro: output.degiro,
+        coi: output.coi,
+        crypto: output.crypto,
+        excelRaw: output.excelSelected !== undefined && output.excelSelected !== null
+            ? output.excelSelected
+            : output.excelRaw,
+    };
+}
+
+// Decides what the xlsx download should answer. A report starts life with `excel: {}` and a
+// failed generation leaves the previous value in place, so the presence of the field says
+// nothing: only a workbook that can actually be written is downloadable. Anything else is a
+// conflict (nothing generated yet) rather than a crash mid-response.
+function resolveXlsxResponse(report) {
+    if (!report) {
+        return { type: 'not-found', status: 404, error: 'Report not found' };
+    }
+
+    const excel = report.output && report.output.excel;
+    if (!excel || typeof excel.write !== 'function') {
+        return { type: 'not-ready', status: 409, error: 'Report not generated yet' };
+    }
+
+    return { type: 'ready', status: 200, workbook: excel };
 }
 
 function sendExcelGenerationError(res, error) {
@@ -129,4 +174,6 @@ module.exports = {
     filterByYears,
     sendExcelGenerationError,
     generateAndStoreExcel,
+    buildJsonOutput,
+    resolveXlsxResponse,
 };
