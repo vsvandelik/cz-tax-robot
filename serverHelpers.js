@@ -1,5 +1,17 @@
 const { INVALID_ESPP_GAIN } = require('./esppGainValidator');
 
+const DEFAULT_EXCEL_GENERATION_ERROR_MESSAGE = 'Unexpected error generating Excel';
+
+// Single source of truth for turning a thrown/rejected value into a user-facing message. Used by
+// both recordExcelGenerationFailure and sendExcelGenerationError so a retry failure and a direct
+// generation failure always agree on the fallback text for a null error, a thrown string, or an
+// object without a usable non-empty string .message.
+function getExcelGenerationErrorMessage(error) {
+    return error && typeof error.message === 'string' && error.message.trim() !== ''
+        ? error.message
+        : DEFAULT_EXCEL_GENERATION_ERROR_MESSAGE;
+}
+
 // The only place a year is derived from a date-like value. Entries can reach these helpers
 // without a usable date (a parser fallback identifier, a partially built raw object, an upstream
 // gap), so anything that is not a string yields null instead of throwing: one unreadable row must
@@ -126,9 +138,7 @@ function generateAndStoreExcel(report, filtered, generateExcel) {
 // 'done' and the existing selection is left exactly as it was. Only when there is no usable
 // previous workbook does the failure become fatal.
 function recordExcelGenerationFailure(report, error) {
-    const message = error && typeof error.message === 'string' && error.message.trim() !== ''
-        ? error.message
-        : 'Unexpected error generating Excel';
+    const message = getExcelGenerationErrorMessage(error);
     report.output.excelError = message;
 
     const previousExcel = report.output.excel;
@@ -173,9 +183,7 @@ function resolveXlsxResponse(report) {
 
 function sendExcelGenerationError(res, error) {
     const status = error && error.code === INVALID_ESPP_GAIN ? 400 : 500;
-    const message = error
-        ? error.message
-        : 'Unexpected error generating Excel';
+    const message = getExcelGenerationErrorMessage(error);
     return res.status(status).json({ error: message });
 }
 

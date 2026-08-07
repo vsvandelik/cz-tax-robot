@@ -715,5 +715,71 @@ describe('excelGenerator', () => {
             expect(sheetNames).toContain('Tax Form Instructions');
             expect(sheetNames).toContain('Pokyny k daňovému přiznání');
         });
+
+        // ── §38 conversion method note & GFŘ year source references ─────────
+
+        const EN_METHOD_NOTE = 'This workbook converts USD/EUR amounts using the annual unified exchange rate (jednotný kurz) under §38 of the Czech Income Taxes Act. Do not mix it with daily Czech National Bank (ČNB) rates within the same tax year.';
+        const CZ_METHOD_NOTE = 'Tento sešit přepočítává částky v USD/EUR pomocí ročního jednotného kurzu (jednotný kurz) podle §38 zákona o daních z příjmů. V rámci jednoho zdaňovacího období jej nekombinujte s denními kurzy ČNB.';
+
+        it('should state the §38 annual unified exchange rate method in EN and warn against mixing daily ČNB rates', () => {
+            const wb = generate(makeInput());
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', EN_METHOD_NOTE)).toBe(true);
+        });
+
+        it('should state the §38 annual unified exchange rate method in CZ and warn against mixing daily ČNB rates', () => {
+            const wb = generate(makeInput());
+            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', CZ_METHOD_NOTE)).toBe(true);
+        });
+
+        it('should cite Pokyn GFŘ-D-66 for tax year 2024 in EN and CZ instructions', () => {
+            const wb = generate(makeInput({
+                inputs: {
+                    exchangeRatesForYears: {
+                        '2024': { usdCzk: 23.28, eurCzk: 25.16 },
+                    },
+                },
+            }));
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2024: Pokyn GFŘ-D-66')).toBe(true);
+            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2024: Pokyn GFŘ-D-66')).toBe(true);
+        });
+
+        it('should cite Pokyn GFŘ-D-75 for tax year 2025 in EN and CZ instructions', () => {
+            const wb = generate(makeInput({
+                inputs: {
+                    exchangeRatesForYears: {
+                        '2025': { usdCzk: 21.84, eurCzk: 24.66 },
+                    },
+                },
+            }));
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2025: Pokyn GFŘ-D-75')).toBe(true);
+            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2025: Pokyn GFŘ-D-75')).toBe(true);
+        });
+
+        it('should cite both D-66 and D-75 when both 2024 and 2025 are configured', () => {
+            const wb = generate(makeInput({
+                inputs: {
+                    exchangeRatesForYears: {
+                        '2024': { usdCzk: 23.28, eurCzk: 25.16 },
+                        '2025': { usdCzk: 21.84, eurCzk: 24.66 },
+                    },
+                },
+            }));
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2024: Pokyn GFŘ-D-66')).toBe(true);
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2025: Pokyn GFŘ-D-75')).toBe(true);
+        });
+
+        it('should not claim Pokyn GFŘ-D-75 for an unmapped year like 2026, and instead flag it for update', () => {
+            const wb = generate(makeInput({
+                inputs: {
+                    exchangeRatesForYears: {
+                        '2026': { usdCzk: 22.0, eurCzk: 25.0 },
+                    },
+                },
+            }));
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: Pokyn GFŘ-D-75')).toBe(false);
+            expect(hasStringInSheet(wb, 'Tax Form Instructions', '2026: update the official GFŘ instruction in config/documentation')).toBe(true);
+            expect(hasStringInSheet(wb, 'Pokyny k daňovému přiznání', '2026: aktualizujte oficiální pokyn GFŘ v konfiguraci/dokumentaci')).toBe(true);
+        });
     });
 });
+

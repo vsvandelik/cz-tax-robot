@@ -82,6 +82,39 @@ describe('serverHelpers', () => {
                 });
             }
         );
+
+        it('should return a generic HTTP 500 response for a thrown string (no usable .message)', () => {
+            const res = createResponse();
+
+            sendExcelGenerationError(res, 'boom');
+
+            expect(res.status).toHaveBeenCalledWith(500);
+            expect(res.json).toHaveBeenCalledWith({
+                error: 'Unexpected error generating Excel',
+            });
+        });
+
+        it('should return a generic HTTP 500 response for a plain object without a message', () => {
+            const res = createResponse();
+
+            sendExcelGenerationError(res, {});
+
+            expect(res.status).toHaveBeenCalledWith(500);
+            expect(res.json).toHaveBeenCalledWith({
+                error: 'Unexpected error generating Excel',
+            });
+        });
+
+        it('should return a generic HTTP 500 response for an object with an empty string message', () => {
+            const res = createResponse();
+
+            sendExcelGenerationError(res, { message: '   ' });
+
+            expect(res.status).toHaveBeenCalledWith(500);
+            expect(res.json).toHaveBeenCalledWith({
+                error: 'Unexpected error generating Excel',
+            });
+        });
     });
 
     describe('getFoundYears', () => {

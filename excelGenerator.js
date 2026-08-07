@@ -109,6 +109,13 @@ const YELLOW_TITLE = { ... YELLOW, ... TITLE };
 const BLUE_CZK = { ... BLUE, ... CZK };
 const BLUE_TITLE = { ... BLUE, ... TITLE };
 
+// Official GFŘ instruction publishing the §38 annual unified exchange rate, per tax year.
+// GFŘ issues a new instruction every year, so a fixed URL/number must not be reused across years.
+const GFR_INSTRUCTIONS_BY_YEAR = {
+    '2024': 'Pokyn GFŘ-D-66',
+    '2025': 'Pokyn GFŘ-D-75',
+};
+
 const EN = {
     sheet: 'English fixed USD-CZK',
     sheetCustomExchangeRate: 'English daily USD-CZK',
@@ -214,6 +221,9 @@ const EN = {
     taxRow208Desc: 'Total Acquisition Cost (CZK)',
     taxRow209: 'Row 209',
     taxRow209Desc: 'Net Capital Gain (CZK)',
+    taxMethodNote: 'This workbook converts USD/EUR amounts using the annual unified exchange rate (jednotný kurz) under §38 of the Czech Income Taxes Act. Do not mix it with daily Czech National Bank (ČNB) rates within the same tax year.',
+    taxYearSourceLabel: 'Official exchange rate instruction by tax year:',
+    taxYearSourceUnknownTemplate: '{year}: update the official GFŘ instruction in config/documentation',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -322,6 +332,9 @@ const CZ = {
     taxRow208Desc: 'Celkové pořizovací náklady (CZK)',
     taxRow209: 'Řádek 209',
     taxRow209Desc: 'Čistý kapitálový zisk (CZK)',
+    taxMethodNote: 'Tento sešit přepočítává částky v USD/EUR pomocí ročního jednotného kurzu (jednotný kurz) podle §38 zákona o daních z příjmů. V rámci jednoho zdaňovacího období jej nekombinujte s denními kurzy ČNB.',
+    taxYearSourceLabel: 'Oficiální pokyn ke kurzu podle zdaňovacího období:',
+    taxYearSourceUnknownTemplate: '{year}: aktualizujte oficiální pokyn GFŘ v konfiguraci/dokumentaci',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -778,6 +791,27 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
     ws.column(3).setWidth(55);
     ws.column(4).setWidth(22);
     ws.column(5).setWidth(65);
+
+    // §38 conversion method note: this workbook always uses the annual unified exchange rate
+    // (jednotný kurz), never the daily ČNB rate, so the two must not be mixed within a tax year.
+    ws.cell(row, 1).string(locale.taxMethodNote).style({ font: { italic: true } });
+    row += 1;
+
+    // Official GFŘ instruction reference per configured tax year (source of the unified rate).
+    const configuredYears = Object.keys((input.inputs && input.inputs.exchangeRatesForYears) || {}).sort();
+    if (configuredYears.length > 0) {
+        ws.cell(row, 1).string(locale.taxYearSourceLabel).style({ font: { bold: true } });
+        row += 1;
+        configuredYears.forEach((year) => {
+            const instruction = GFR_INSTRUCTIONS_BY_YEAR[year];
+            const yearSourceLine = instruction
+                ? `${year}: ${instruction}`
+                : locale.taxYearSourceUnknownTemplate.replace('{year}', year);
+            ws.cell(row, 1).string(yearSourceLine);
+            row += 1;
+        });
+    }
+    row += 1;
 
     // Table headers
     const headerStyle = { ...HEADER, ...TITLE, ...LIGHT_GRAY };

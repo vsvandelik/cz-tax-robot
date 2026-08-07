@@ -38,12 +38,14 @@ const input = {
         "date": "2018-01-12",
         "amount": 11.18,
         "pricePerUnit": 12.35,
-        "price": 138.07
+        "price": 138.07,
+        "gainFromPurchase": 20.35
     }, {
         "date": "2013-04-11",
         "amount": 41.02,
         "pricePerUnit": 13.07,
-        "price": 536.1314
+        "price": 536.1314,
+        "gainFromPurchase": 78.92
     }]
 };
 
