@@ -5,8 +5,17 @@ function getYearFromDate(dateStr) {
     return match ? match[1] : null;
 }
 
+// An ESPP entry the parser/translator marked as malformed carries no readable purchase: its date
+// is a fallback identifier (usually the statement period), so it must not drive the year choices
+// offered to the user nor be counted as a purchase. It is still retained by filterByYears so
+// validateEsppGains can reject it inside generate() with an actionable error.
+const isMarkedInvalidEspp = entry => !!(entry && entry.invalidEsppData);
+
 function getESPPCount(excelRaw, selectedYears) {
     return excelRaw.esppStocks.reduce((acc, esppEntry) => {
+        if (isMarkedInvalidEspp(esppEntry)) {
+            return acc;
+        }
         const year = getYearFromDate(esppEntry.date);
         return acc + (selectedYears.includes(year) ? 1 : 0);
     }, 0);
@@ -14,14 +23,20 @@ function getESPPCount(excelRaw, selectedYears) {
 
 function getFoundYears(excelRaw) {
     const years = new Set();
-    [excelRaw.stocks, excelRaw.dividends, excelRaw.esppStocks].forEach(entries => {
-        entries.forEach(entry => {
-            const match = entry.date.match(/(\d{4})/);
-            if (match) {
-                years.add(match[1]);
-            }
-        });
+    const addYearFrom = value => {
+        const match = typeof value === 'string' ? value.match(/(\d{4})/) : null;
+        if (match) {
+            years.add(match[1]);
+        }
+    };
+
+    [excelRaw.stocks, excelRaw.dividends].forEach(entries => {
+        entries.forEach(entry => addYearFrom(entry.date));
     });
+    const markedEsppEntries = excelRaw.esppStocks.filter(isMarkedInvalidEspp);
+    excelRaw.esppStocks
+        .filter(entry => !isMarkedInvalidEspp(entry))
+        .forEach(entry => addYearFrom(entry.date));
     if (excelRaw.coi && excelRaw.coi.year) {
         years.add(excelRaw.coi.year);
     }
@@ -37,6 +52,15 @@ function getFoundYears(excelRaw) {
             if (match) years.add(match[1]);
         });
     }
+
+    // Last resort only: a marked placeholder's fallback date is not a purchase year, so it must
+    // not appear alongside real years. But if it is the only thing in the upload, offering no
+    // year at all would make the malformed data unreachable — the user could never start a
+    // generation and see the actionable INVALID_ESPP_GAIN error.
+    if (years.size === 0) {
+        markedEsppEntries.forEach(entry => addYearFrom(entry.date));
+    }
+
     return Array.from(years).sort();
 }
 
@@ -53,7 +77,7 @@ function filterByYears(excelRaw, selectedYears) {
     // silently understated workbook. Valid entries keep filtering by year as usual.
     const filterEsppEntries = entries =>
         entries.filter(entry => {
-            if (entry && entry.invalidEsppData) {
+            if (isMarkedInvalidEspp(entry)) {
                 return true;
             }
             return selectedYears.includes(getYearFromDate(entry.date));

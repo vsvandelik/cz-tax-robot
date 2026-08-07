@@ -505,7 +505,7 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             expect(result.espp.list.map(e => e.date)).toStrictEqual(['01/12/2025', '02/12/2025']);
         });
 
-        it('emits one rejectable placeholder for a repeated heading whose segment has no candidate', () => {
+        it('does not hard-fail on a totals-only repeated segment that follows a valid purchase', () => {
             const lines = buildBoundedSummaryLines(
                 ...buildPurchaseBlock(),
                 'Employee Stock Purchase Summary',
@@ -517,11 +517,267 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
 
             const result = extractMeaningfulInformation(lines);
 
-            expect(result.espp.list).toHaveLength(2);
+            // The empty-summary safety net is document-scoped: a continuation/totals-only repeat
+            // of the heading after a readable purchase documents nothing new, so it must not
+            // fabricate a rejectable placeholder that blocks an otherwise valid statement.
+            expect(result.espp.list).toHaveLength(1);
             expect(result.espp.list[0]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
             expect(result.espp.list[0].invalidEsppData).toBeUndefined();
-            expectRejectablePlaceholder(result.espp.list[1]);
-            expect(result.espp.list[1].invalidEsppData).toBe(true);
+        });
+
+        it('emits exactly one placeholder when no repeated segment yields any candidate', () => {
+            const lines = buildBoundedSummaryLines(
+                'Total Market Value',
+                '1,234.00',
+                'Employee Stock Purchase Summary',
+                'Total Market Value',
+                '2,345.00',
+                'Total Investment Activity',
+                '1000.00',
+            );
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expectRejectablePlaceholder(result.espp.list[0]);
+        });
+
+        it('keeps a malformed candidate rejectable even when another segment parsed fine', () => {
+            const lines = buildBoundedSummaryLines(
+                ...buildPurchaseBlock(),
+                'Employee Stock Purchase Summary',
+                ...buildPurchaseBlock({ date: '02/12/2025', quantity: 'N/A' }),
+                'Total Investment Activity',
+                '1000.00',
+            );
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(2);
+            expect(result.espp.list[0].invalidEsppData).toBeUndefined();
+            expect(result.espp.list[1]).toMatchObject({ date: '02/12/2025', invalidEsppData: true });
+            expect(result.espp.list[1].gainFromPurchase).toBeUndefined();
+        });
+    });
+
+    describe('quarterly ESPP labels - whitespace/case/dash normalization', () => {
+        it('parses a summary whose heading carries trailing space and case drift', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Total Securities Bought',
+                'unused',
+                '-500.00',
+                '  employee stock   Purchase Summary ',
+                ' Employee   purchase  ',
+                '01/12/2025',
+                '$12.3500',
+                'PLAN INFO',
+                '11.180',
+                '$15.23',
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0]).toMatchObject({
+                date: '01/12/2025',
+                price: 12.35,
+                quantity: 11.18,
+                gainFromPurchase: 15.23,
+            });
+        });
+
+        it('stops detail absorption at an em-dash/extra-space "Account Activity" boundary', () => {
+            const lines = buildBoundedSummaryLines(
+                ...buildPurchaseBlock(),
+                'Account Activity —  Securities Bought and Sold ',
+                'Settlement Date',
+                ...buildPurchaseBlock({ date: '02/12/2025', price: '$13.0000', quantity: '10.000', gainValue: '$20.00' }),
+            );
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0].date).toBe('01/12/2025');
+        });
+
+        it('stops at an en-dash boundary heading too', () => {
+            const lines = buildBoundedSummaryLines(
+                ...buildPurchaseBlock(),
+                'Account Activity – Securities Bought and Sold',
+                ...buildPurchaseBlock({ date: '02/12/2025', price: '$13.0000', quantity: '10.000', gainValue: '$20.00' }),
+            );
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0].date).toBe('01/12/2025');
+        });
+
+        it('does not normalize away numeric or date content', () => {
+            const lines = buildBoundedSummaryLines(
+                'Employee Purchase',
+                ' 01/12/2025 ',
+                ' $12.3500 ',
+                'PLAN INFO',
+                ' 11.180 ',
+                ' $15.23 ',
+            );
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list[0]).toMatchObject({
+                date: '01/12/2025',
+                price: 12.35,
+                quantity: 11.18,
+                gainFromPurchase: 15.23,
+            });
+        });
+    });
+
+    describe('quarterly ESPP - plausibility reconciliation against "Total Securities Bought"', () => {
+        it('marks the statement rejectable when absorbed duplicates overstate the bought amount', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Total Securities Bought',
+                'unused',
+                '-138.07',
+                'Employee Stock Purchase Summary',
+                ...buildPurchaseBlock(),
+                // A detail table introduced by a heading this parser does not know about, so the
+                // same purchase is absorbed a second time and the total silently doubles.
+                'Securities Bought and Sold Detail',
+                ...buildPurchaseBlock(),
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(3);
+            expect(result.espp.list[0]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
+            expect(result.espp.list[1]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
+            expectRejectablePlaceholder(result.espp.list[2]);
+        });
+
+        it('accepts a lot sum equal to the bought amount', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Total Securities Bought',
+                'unused',
+                '-138.07',
+                'Employee Stock Purchase Summary',
+                ...buildPurchaseBlock(),
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0].invalidEsppData).toBeUndefined();
+        });
+
+        it('does not reject when bought exceeds the lot sum (other securities purchased)', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Total Securities Bought',
+                'unused',
+                '-5000.00',
+                'Employee Stock Purchase Summary',
+                ...buildPurchaseBlock(),
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0]).toMatchObject({ date: '01/12/2025', gainFromPurchase: 15.23 });
+            expect(result.espp.list.some(e => e.invalidEsppData)).toBe(false);
+        });
+
+        it('tolerates a cents-level overshoot proportional to the number of lots', () => {
+            const lines = [
+                'Quarterly Brokerage Statement',
+                'January 1, 2025 - March 31, 2025',
+                'Total Securities Bought',
+                'unused',
+                // Two cents below the summed lot amounts (3 x 10.00), i.e. per-lot rounding noise.
+                '-29.98',
+                'Employee Stock Purchase Summary',
+                ...buildPurchaseBlock({ date: '01/12/2025', price: '1.00', quantity: '10.000' }),
+                ...buildPurchaseBlock({ date: '02/12/2025', price: '1.00', quantity: '10.000' }),
+                ...buildPurchaseBlock({ date: '03/12/2025', price: '1.00', quantity: '10.000' }),
+            ];
+
+            const result = extractMeaningfulInformation(lines);
+
+            expect(result.espp.list).toHaveLength(3);
+            expect(result.espp.list.some(e => e.invalidEsppData)).toBe(false);
+        });
+
+        it('does not reconcile when the bought amount is unavailable', () => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({ boughtValue: 'N/A' }));
+
+            expect(result.espp.bought).toBeUndefined();
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0].invalidEsppData).toBeUndefined();
+        });
+    });
+
+    describe('quarterly Employee Purchase - lot shape validation', () => {
+        it.each([
+            ['a zero month', '00/12/2025'],
+            ['a month above 12', '13/12/2025'],
+            ['a zero day', '01/00/2025'],
+            ['a day above the month length', '02/30/2025'],
+            ['a 31st in a 30-day month', '04/31/2025'],
+            ['a non-leap February 29th', '02/29/2025'],
+        ])('rejects %s as a purchase date', (_description, date) => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({
+                purchaseBlocks: [buildPurchaseBlock({ date })],
+            }));
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0]).toMatchObject({
+                date: UNKNOWN_PURCHASE_DATE,
+                invalidEsppData: true,
+            });
+            expect(result.espp.list[0].gainFromPurchase).toBeUndefined();
+        });
+
+        it('accepts a valid leap-year February 29th', () => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({
+                purchaseBlocks: [buildPurchaseBlock({ date: '02/29/2024' })],
+            }));
+
+            expect(result.espp.list[0]).toMatchObject({ date: '02/29/2024', gainFromPurchase: 15.23 });
+        });
+
+        it.each([
+            ['a zero price', { price: '0.00' }],
+            ['a negative price', { price: '-12.3500' }],
+            ['a zero quantity', { quantity: '0' }],
+            ['a negative quantity', { quantity: '-11.180' }],
+            ['a negative gain', { gainValue: '-15.23' }],
+            ['a parenthesized negative gain', { gainValue: '($15.23)' }],
+        ])('produces a marked rejectable entry for %s', (_description, overrides) => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({
+                purchaseBlocks: [buildPurchaseBlock(overrides)],
+            }));
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0].invalidEsppData).toBe(true);
+            expect(result.espp.list[0].gainFromPurchase).toBeUndefined();
+            expect(result.espp.list[0].amount).toBeUndefined();
+            // A usable date is preserved so the validation error stays actionable.
+            expect(result.espp.list[0].date).toBe('01/12/2025');
+        });
+
+        it('keeps an explicit zero gain valid', () => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({ gainValue: '0.00' }));
+
+            expect(result.espp.list[0].gainFromPurchase).toBe(0);
+            expect(result.espp.list[0].invalidEsppData).toBeUndefined();
         });
     });
 
@@ -743,8 +999,6 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             ['a dollar sign and commas', '$1,234.56', 1234.56],
             ['multiple thousands separators', '$1,234,567.89', 1234567.89],
             ['an explicit leading plus', '+15.23', 15.23],
-            ['an explicit leading minus', '-15.23', -15.23],
-            ['a parenthesized negative', '($1,234.56)', -1234.56],
             ['a leading-dot decimal', '.50', 0.5],
             ['an integer', '42', 42],
             ['surrounding whitespace', '  15.23  ', 15.23],
@@ -752,6 +1006,29 @@ describe('fidelityReportsParser - extractMeaningfulInformation', () => {
             const result = extractMeaningfulInformation(buildQuarterlyLines({ gainValue }));
 
             expect(result.espp.list[0].gainFromPurchase).toBe(expected);
+        });
+
+        // Negative numbers still parse strictly (proved through the "Total Securities Bought"
+        // read below), but a negative "Gain from Purchase" is not a valid lot shape, so the
+        // entry becomes rejectable instead of carrying a negative benefit into the workbook.
+        it.each([
+            ['an explicit leading minus', '-15.23'],
+            ['a parenthesized negative', '($1,234.56)'],
+        ])('parses %s but rejects it as an implausible gain', (_description, gainValue) => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({ gainValue }));
+
+            expect(result.espp.list).toHaveLength(1);
+            expect(result.espp.list[0].invalidEsppData).toBe(true);
+            expect(result.espp.list[0].gainFromPurchase).toBeUndefined();
+        });
+
+        it.each([
+            ['an explicit leading minus', '-1234.56', 1234.56],
+            ['a parenthesized negative', '($1,234.56)', 1234.56],
+        ])('reads %s strictly on the "Total Securities Bought" path', (_description, boughtValue, expected) => {
+            const result = extractMeaningfulInformation(buildQuarterlyLines({ boughtValue }));
+
+            expect(result.espp.bought).toBe(expected);
         });
     });
 

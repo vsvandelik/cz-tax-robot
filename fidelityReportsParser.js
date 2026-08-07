@@ -33,20 +33,30 @@ const { getLinesFromPdfAsync } = require('./utils');
  * Quarterly "Employee Purchase" rows are located structurally: every "Employee Stock Purchase
  * Summary" heading opens a segment that ends at the next summary heading or at the nearest
  * following statement section heading known to this parser, whichever comes first, and every
- * "Employee Purchase" label inside a segment is treated as a purchase candidate. Harmless
- * interleaved lines (page footers, subtotals) therefore never truncate the scan, a table
- * continued on a later page under a repeated heading is still parsed, no row is parsed twice,
- * and an occurrence of the same label in a later known section is never absorbed. Each
- * candidate's block shape is validated (Fidelity MM/DD/YYYY date, strict numeric
- * price/quantity/gain) before it counts as a lot; a malformed candidate is kept as a rejectable
- * entry marked `invalidEsppData: true` — with a stable `Unknown ESPP purchase (<period>)`
- * identifier when its date is unusable and an undefined gain — so it reaches validation instead
- * of being dropped or fabricated into a valid lot. A summary segment from which no purchase row
- * can be read emits one such marked placeholder, so the pipeline fails with an actionable error
- * instead of silently understating income. A statement without any summary heading keeps the
- * no-ESPP behaviour even when "Total Securities Bought" is non-zero, because that total also
- * covers non-ESPP purchases and is not by itself evidence of an employee stock purchase.
+ * "Employee Purchase" label inside a segment is treated as a purchase candidate. Structural
+ * labels are matched after normalisation (trimmed, repeated internal whitespace collapsed,
+ * case-insensitive, en/em dashes folded to `-`) so cosmetic PDF-extraction drift cannot hide a
+ * heading; numeric and date values are never normalised. Harmless interleaved lines (page
+ * footers, subtotals) therefore never truncate the scan, a table continued on a later page under
+ * a repeated heading is still parsed, no row is parsed twice, and an occurrence of the same label
+ * in a later known section is never absorbed. Each candidate's block shape is validated (a real
+ * calendar M/D/YYYY date, strictly positive price and quantity, and a finite non-negative gain)
+ * before it counts as a lot; a malformed candidate is kept as a rejectable entry marked
+ * `invalidEsppData: true` — with a stable `Unknown ESPP purchase (<period>)` identifier when its
+ * date is unusable and an undefined gain — so it reaches validation instead of being dropped or
+ * fabricated into a valid lot. The empty-summary safety net is document-scoped: one such marked
+ * placeholder is emitted only when no segment in the whole document produced any candidate, so a
+ * continuation/totals-only repeat of the heading cannot hard-fail an otherwise valid statement.
+ * Finally, the parsed lots are reconciled one-sidedly against a positive quarterly
+ * `espp.bought`: if they sum to more than was actually spent (beyond a per-lot cents tolerance),
+ * an extra marked rejectable entry is appended so absorbed duplicates cannot silently overstate
+ * income (a lower sum is normal, because that total also covers non-ESPP purchases). A statement
+ * without any summary heading keeps the no-ESPP behaviour even when "Total Securities Bought" is
+ * non-zero, because that total also covers non-ESPP purchases and is not by itself evidence of
+ * an employee stock purchase.
  *
+ * @internal Exported for unit testing and for the parser's own `parseFrom*` entry points; not
+ * part of the public API surface.
  * @param {string[]} fidelityReportLines The report's text content split into individual lines.
  * @return {ReportSummary & { periodIsWholeYear?: boolean }} The extracted report summary.
  */
@@ -252,9 +262,10 @@ const extractMeaningfulInformation = fidelityReportLines => {
     // Every "Employee Purchase" label inside a segment is a purchase candidate, so harmless
     // interleaved lines (page footers, subtotals, continuation markers) between rows cannot
     // truncate the scan, while an unrelated occurrence of the same label printed in a later known
-    // section stays out of reach. The boundary list holds only exact section labels evidenced by
-    // real statements; extend it when another section is confirmed to print between the summary
-    // and a later "Employee Purchase".
+    // section stays out of reach. The boundary list holds only section labels evidenced by real
+    // statements (matched through `normalizeLabel`, so spacing/case/dash drift still matches);
+    // extend it when another section is confirmed to print between the summary and a later
+    // "Employee Purchase".
     const ESPP_SUMMARY_HEADING = 'Employee Stock Purchase Summary';
     const ESPP_PURCHASE_LABEL = 'Employee Purchase';
     const STATEMENT_SECTION_HEADINGS = [
@@ -262,10 +273,48 @@ const extractMeaningfulInformation = fidelityReportLines => {
         'Core Account and Credit Balance Cash Flow',
         'Account Activity - Securities Bought and Sold',
     ];
+
+    // Structural labels are compared through this normalisation so cosmetic PDF-extraction drift
+    // (trailing/leading spaces, doubled internal spaces or non-breaking spaces, capitalisation,
+    // en/em dashes instead of a hyphen) cannot hide a heading and silently change the boundaries
+    // of an ESPP segment. It is deliberately applied only to labels — never to the date/price/
+    // quantity/gain values, which stay untouched for strict numeric and date parsing.
+    const normalizeLabel = value => (typeof value === 'string' ? value : '')
+        .replace(/[\u2010-\u2015\u2212]/g, '-')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+
+    const normalizedLines = fidelityReportLines.map(normalizeLabel);
+    const NORMALIZED_SUMMARY_HEADING = normalizeLabel(ESPP_SUMMARY_HEADING);
+    const NORMALIZED_PURCHASE_LABEL = normalizeLabel(ESPP_PURCHASE_LABEL);
+    const NORMALIZED_SECTION_HEADINGS = STATEMENT_SECTION_HEADINGS.map(normalizeLabel);
+
     // Fidelity prints purchase dates as MM/DD/YYYY, occasionally without zero padding on the
     // month/day. A value in any other shape is not a purchase date, so the surrounding block is
     // not a real lot and must not be turned into one.
-    const PURCHASE_DATE = /^\d{1,2}\/\d{1,2}\/\d{4}$/;
+    const PURCHASE_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
+
+    // The shape alone is not enough: "02/30/2025" and "13/01/2025" match the pattern but are not
+    // real calendar dates, so the block they head is misread text rather than a purchase row.
+    const isRealPurchaseDate = date => {
+        const match = PURCHASE_DATE.exec(date);
+        if (!match) {
+            return false;
+        }
+
+        const month = Number(match[1]);
+        const day = Number(match[2]);
+        const year = Number(match[3]);
+        if (month < 1 || month > 12 || day < 1) {
+            return false;
+        }
+
+        // Day 0 of the following month is the last day of this month, so this covers both the
+        // 30/31-day split and February in leap years.
+        const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+        return day <= daysInMonth;
+    };
     // Stable identifier for an entry whose own date is unusable. Downstream year detection
     // (getFoundYears/filterByYears) and the validation error message both rely on this being a
     // non-empty, period-bearing string.
@@ -285,8 +334,8 @@ const extractMeaningfulInformation = fidelityReportLines => {
     });
 
     const esppSummaryIndexes = [];
-    fidelityReportLines.forEach((line, index) => {
-        if (line === ESPP_SUMMARY_HEADING) {
+    normalizedLines.forEach((line, index) => {
+        if (line === NORMALIZED_SUMMARY_HEADING) {
             esppSummaryIndexes.push(index);
         }
     });
@@ -311,14 +360,21 @@ const extractMeaningfulInformation = fidelityReportLines => {
 
         const rawDate = readInSegment(1);
         const date = typeof rawDate === 'string' ? rawDate.trim() : '';
-        const hasValidDate = PURCHASE_DATE.test(date);
+        const hasValidDate = isRealPurchaseDate(date);
         const price = readFloatInSegment(2);
         const quantity = readFloatInSegment(4);
         const gainFromPurchase = readFloatInSegment(5);
 
+        // A real lot has a real calendar purchase date, a strictly positive price and quantity,
+        // and a finite, non-negative gain. Anything else (a zero/negative price or quantity, a
+        // negative or unreadable gain) is misread text or implausible data, never a purchase that
+        // may be reported as employment income. An explicit zero gain stays valid.
         const isValidLot = hasValidDate
-            && typeof price === 'number'
-            && typeof quantity === 'number';
+            && typeof price === 'number' && price > 0
+            && typeof quantity === 'number' && quantity > 0
+            && typeof gainFromPurchase === 'number'
+            && Number.isFinite(gainFromPurchase)
+            && gainFromPurchase >= 0;
 
         if (!isValidLot) {
             // A missing/non-numeric required field must never collapse to 0 or fabricate a lot;
@@ -336,29 +392,64 @@ const extractMeaningfulInformation = fidelityReportLines => {
         };
     };
 
-    // Each summary segment contributes its own entries. A segment listing no candidate at all is
-    // documented-but-unreadable ESPP activity, so it emits one rejectable placeholder: the
-    // pipeline then fails with an actionable INVALID_ESPP_GAIN instead of silently generating an
-    // understated workbook. A statement with no summary heading keeps the no-ESPP behaviour, even
-    // when "Total Securities Bought" is non-zero — that total also covers non-ESPP purchases and
-    // is not by itself evidence of an employee stock purchase.
+    // Each summary segment contributes its own entries. The empty-summary safety net is
+    // document-scoped rather than per-segment: Fidelity repeats the heading for continuation and
+    // totals-only pages, so a repeat that lists no candidate documents nothing new and must not
+    // hard-fail a statement whose other segments parsed fine. Only when NO segment in the whole
+    // document yields a candidate is one rejectable placeholder emitted, so the pipeline fails
+    // with an actionable INVALID_ESPP_GAIN instead of silently generating an understated
+    // workbook. A statement with no summary heading keeps the no-ESPP behaviour, even when
+    // "Total Securities Bought" is non-zero — that total also covers non-ESPP purchases and is
+    // not by itself evidence of an employee stock purchase.
     const esppEntries = esppSummaryIndexes.reduce((entries, summaryIndex, position) => {
         const rangeStart = summaryIndex + 1;
         const nextSummaryIndex = esppSummaryIndexes[position + 1];
-        const rangeEnd = STATEMENT_SECTION_HEADINGS.reduce((end, heading) => {
-            const headingIndex = fidelityReportLines.indexOf(heading, rangeStart);
+        const rangeEnd = NORMALIZED_SECTION_HEADINGS.reduce((end, heading) => {
+            const headingIndex = normalizedLines.indexOf(heading, rangeStart);
             return headingIndex >= 0 && headingIndex < end ? headingIndex : end;
         }, nextSummaryIndex === undefined ? fidelityReportLines.length : nextSummaryIndex);
 
-        const segmentEntries = [];
         for (let index = rangeStart; index < rangeEnd; index++) {
-            if (fidelityReportLines[index] === ESPP_PURCHASE_LABEL) {
-                segmentEntries.push(readPurchaseBlockAt(index, rangeEnd));
+            if (normalizedLines[index] === NORMALIZED_PURCHASE_LABEL) {
+                entries.push(readPurchaseBlockAt(index, rangeEnd));
             }
         }
 
-        return entries.concat(segmentEntries.length ? segmentEntries : [rejectableEsppEntry()]);
+        return entries;
     }, []);
+
+    if (esppSummaryIndexes.length && !esppEntries.length) {
+        esppEntries.push(rejectableEsppEntry());
+    }
+
+    // One-sided plausibility reconciliation against the statement's own cash-flow total. If the
+    // parsed lots already add up to more than was actually spent on securities, a row was read
+    // twice (e.g. a detail table absorbed through a boundary heading this parser does not know)
+    // or misread, and the workbook would overstate employment income. That cannot be resolved
+    // here, so a marked rejectable entry is appended and validation asks for a correct statement.
+    // The reverse direction is NOT an error: "Total Securities Bought" also covers non-ESPP
+    // purchases, so a lot sum below it is entirely normal. The tolerance scales with the number
+    // of lots because each lot amount is independently rounded to cents.
+    const CENTS_TOLERANCE_PER_LOT = 0.01;
+    const boughtForReconciliation = reportSummary.espp.bought;
+    if (esppEntries.length
+        && typeof boughtForReconciliation === 'number'
+        && Number.isFinite(boughtForReconciliation)
+        && boughtForReconciliation > 0) {
+        let validLotCount = 0;
+        const lotSum = esppEntries.reduce((sum, entry) => {
+            if (entry.invalidEsppData || typeof entry.amount !== 'number' || !Number.isFinite(entry.amount)) {
+                return sum;
+            }
+            validLotCount += 1;
+            return sum + entry.amount;
+        }, 0);
+
+        const tolerance = CENTS_TOLERANCE_PER_LOT * Math.max(1, validLotCount);
+        if (lotSum - boughtForReconciliation > tolerance) {
+            esppEntries.push(rejectableEsppEntry());
+        }
+    }
 
     if (esppEntries.length) {
         reportSummary.espp.list = esppEntries;

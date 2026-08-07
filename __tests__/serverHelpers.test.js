@@ -260,6 +260,43 @@ describe('serverHelpers', () => {
             };
             expect(getFoundYears(excelRaw)).toEqual(['2025']);
         });
+
+        it('should ignore ESPP entries marked invalidEsppData', () => {
+            const excelRaw = {
+                stocks: [{ date: '03-15-2025' }],
+                dividends: [],
+                // A parser placeholder whose fallback date names the statement period, not the
+                // purchase: offering 2018 as a selectable year would be misleading.
+                esppStocks: [
+                    { date: '01-12-2025' },
+                    { date: 'Unknown ESPP purchase (January 1, 2018 - March 31, 2018)', invalidEsppData: true },
+                ],
+            };
+
+            expect(getFoundYears(excelRaw)).toEqual(['2025']);
+        });
+
+        it('should not invent a year from a marked ESPP entry alone', () => {
+            const excelRaw = {
+                stocks: [{ date: '03-15-2025' }],
+                dividends: [],
+                esppStocks: [{ date: '01-12-2020', invalidEsppData: true }],
+            };
+
+            expect(getFoundYears(excelRaw)).toEqual(['2025']);
+        });
+
+        it('should fall back to a marked ESPP year when nothing else offers one', () => {
+            const excelRaw = {
+                stocks: [],
+                dividends: [],
+                // Without this fallback the UI would offer no year at all, so the upload could
+                // never reach generate() and the actionable INVALID_ESPP_GAIN error.
+                esppStocks: [{ date: 'Unknown ESPP purchase (January 1, 2025 - March 31, 2025)', invalidEsppData: true }],
+            };
+
+            expect(getFoundYears(excelRaw)).toEqual(['2025']);
+        });
     });
 
     describe('getESPPCount', () => {
@@ -310,6 +347,19 @@ describe('serverHelpers', () => {
                 ],
             };
             expect(getESPPCount(excelRaw, ['2024', '2025'])).toBe(2);
+        });
+
+        it('should not count entries marked invalidEsppData', () => {
+            const excelRaw = {
+                esppStocks: [
+                    { date: '01-12-2025' },
+                    // A marked placeholder is unreadable data, not a countable purchase; it still
+                    // survives filterByYears so validation can reject it.
+                    { date: '04-12-2025', invalidEsppData: true },
+                ],
+            };
+
+            expect(getESPPCount(excelRaw, ['2025'])).toBe(1);
         });
     });
 

@@ -48,6 +48,8 @@ The COI is optional — without it, the report generates identically to before.
 
 For Microsoft Employee Stock Purchase Plan (ESPP) purchases reported by Fidelity, upload the **quarterly** statement that contains the **`Employee Stock Purchase Summary`**. That section reports a per-purchase **`Gain from Purchase`** value, which the report requires to compute the ESPP employment benefit. The **annual** Fidelity summary does **not** contain `Gain from Purchase`, so it cannot be used to calculate the ESPP employment benefit — if only an annual summary is available, report generation fails with an actionable error asking for the quarterly statement.
 
+If an uploaded statement contains ESPP data the parser cannot read safely (an unreadable summary, a malformed purchase row, or lots that add up to more than the statement's own purchase total), report generation is blocked even when you select a different year, because such data cannot be assigned to a year safely — upload the correct quarterly statements.
+
 ### Czech tax assumptions
 
 The generated workbook applies the assumptions below. This is calculation guidance, **not individualized tax advice** — consult a qualified tax adviser about your own situation.

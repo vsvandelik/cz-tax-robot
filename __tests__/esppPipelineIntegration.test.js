@@ -93,7 +93,8 @@ describe('ESPP pipeline integration — undated malformed purchase', () => {
         expect(() => { filtered = filterByYears(excelRaw, [YEAR]); }).not.toThrow();
         // The malformed entry must be retained, not silently filtered away.
         expect(filtered.esppStocks).toHaveLength(2);
-        expect(getESPPCount(excelRaw, [YEAR])).toBe(2);
+        // ...but it must not be advertised as a readable purchase in the UI count.
+        expect(getESPPCount(excelRaw, [YEAR])).toBe(1);
     });
 
     it('reaches generate() and throws the actionable INVALID_ESPP_GAIN 400-path error', () => {
@@ -277,6 +278,19 @@ describe('ESPP pipeline integration — annual absence vs malformed value', () =
         expect(excelRaw.esppStocks).toHaveLength(1);
 
         expect(() => generate(makeGeneratorInput(excelRaw)))
+            .toThrow(expect.objectContaining({ code: INVALID_ESPP_GAIN }));
+    });
+
+    it('marks the unavailable annual entry so year filtering cannot drop it', () => {
+        const summary = extractMeaningfulInformation(buildAnnualLines(['Securities Bought', 'N/A']));
+        const excelRaw = translateFidelityReports([summary]);
+
+        expect(excelRaw.esppStocks[0].invalidEsppData).toBe(true);
+
+        // Selecting an unrelated year must still reach generate(), not silently drop the entry.
+        const filtered = filterByYears(excelRaw, ['2024']);
+        expect(filtered.esppStocks).toHaveLength(1);
+        expect(() => generate(makeGeneratorInput(filtered)))
             .toThrow(expect.objectContaining({ code: INVALID_ESPP_GAIN }));
     });
 });

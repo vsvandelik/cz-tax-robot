@@ -70,7 +70,24 @@ describe('fidelityTranslator', () => {
                 price: undefined,
                 gainFromPurchase: undefined,
                 source: 'Fidelity',
+                // Marked like the parser's malformed quarterly entries so year filtering keeps it
+                // alive until validation rejects it with an actionable error.
+                invalidEsppData: true,
             }]);
+        });
+
+        it('does not mark an annual entry whose "Securities Bought" amount is available', () => {
+            const entries = [{
+                periodIsWholeYear: true,
+                period: 'Jan 1 - Dec 31',
+                stocks: { received: 5000, list: [] },
+                dividends: { received: 200, taxesPaid: 30, date: '12/15/2025' },
+                espp: { bought: 3000, list: [] },
+            }];
+
+            const [entry] = translateFidelityReports(entries).esppStocks;
+
+            expect(entry.invalidEsppData).toBeUndefined();
         });
     });
 

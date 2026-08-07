@@ -44,6 +44,10 @@ const translateFidelityReports = entries => {
                 price: yearlyReport.espp.bought,
                 gainFromPurchase: undefined,
                 source: 'Fidelity',
+                // An unavailable amount is malformed ESPP data, so it carries the same marker as
+                // the parser's malformed quarterly entries: year filtering keeps it alive until
+                // validation rejects it, and it is not offered as a readable purchase/year.
+                ...(typeof yearlyReport.espp.bought === 'number' ? {} : { invalidEsppData: true }),
             }];
 
         return {
