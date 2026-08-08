@@ -1543,7 +1543,7 @@ describe('serverHelpers', () => {
 
         // An entry denominated in a foreign currency whose date cannot be read still has to be
         // converted somewhere. Silently dropping it would let a year be declared "needs nothing"
-        // and print "all amounts are already in CZK" over data that is not in CZK at all, so an
+        // and receive no-conversion guidance over data that is not in CZK at all, so an
         // unreadable date conservatively marks that currency for every selected year.
         it('should conservatively require USD for every selected year when a USD entry has no readable year', () => {
             const data = emptyData({
@@ -1627,8 +1627,8 @@ describe('serverHelpers', () => {
     });
 
     // A year the user did not upload any data for must never reach the generator: it would be
-    // given an exchange-rate row, be judged to convert nothing and print the untrue line
-    // "no foreign-currency conversion is required — all amounts are already in CZK".
+    // given an exchange-rate row, be judged to convert nothing and receive misleading
+    // no-conversion guidance.
     describe('getUnavailableSelectedYears', () => {
         it('should return nothing when every selected year was found', () => {
             expect(getUnavailableSelectedYears(['2024', '2025'], ['2023', '2024', '2025'])).toEqual([]);
@@ -1744,8 +1744,8 @@ describe('serverHelpers', () => {
             expect(resolveSelectYearsRequest(report, ['2024']).type).toBe('ok');
         });
 
-        // A year with no data of its own converts nothing, so the workbook would print
-        // "no foreign-currency conversion is required — all amounts are already in CZK" for it.
+        // A year with no data of its own converts nothing, so the workbook would produce
+        // no-conversion guidance for it.
         // That claim is untrue: there are no amounts at all. The year never reaches the generator.
         it('should stop a data-less year before it can claim its amounts are already in CZK', () => {
             const report = reportWith(rawWithYears(['2025']));

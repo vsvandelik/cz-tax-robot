@@ -170,8 +170,8 @@ function getCurrencyRequirementsForYears(filtered, selectedYears) {
 
     // A foreign-currency entry whose date cannot be read still has to be converted somewhere, and
     // there is no honest way to tell which of the selected years owns it. Dropping it would let a
-    // year be judged to convert nothing and print "all amounts are already in CZK" over data that
-    // is not in CZK at all, so it conservatively marks that currency for every selected year.
+    // year be judged to convert nothing and receive no-conversion guidance over foreign-currency
+    // data, so it conservatively marks that currency for every selected year.
     const mark = (entry, dateField, currency) => {
         if (!entry) {
             return;
@@ -211,8 +211,8 @@ function getCurrencyRequirementsForYears(filtered, selectedYears) {
 
 // Pure year-selection guard: which of the years the user asked for are absent from the years the
 // pristine upload actually contains. A year with no data of its own would still get an exchange
-// rate row and be judged to convert nothing, so the workbook would print the untrue line
-// "no foreign-currency conversion is required — all amounts are already in CZK" for it. Years are
+// rate row and be judged to convert nothing, so the workbook would give misleading no-conversion
+// guidance for it. Years are
 // compared as strings so a JSON body carrying numbers still matches, and the result is
 // deduplicated while keeping the order the user selected.
 function getUnavailableSelectedYears(selectedYears, foundYears) {

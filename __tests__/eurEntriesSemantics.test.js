@@ -39,5 +39,9 @@ describe('EUR-entry semantics', () => {
             expect(source).toContain('includes EUR-denominated entries');
             expect(source).not.toContain('includes Degiro EUR entries');
         });
+
+        it('should warn that multi-year reports omit copy-ready filing rows', () => {
+            expect(source).toContain('select a single year for copy-ready tax-return row values');
+        });
     });
 });

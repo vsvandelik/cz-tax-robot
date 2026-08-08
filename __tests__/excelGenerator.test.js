@@ -59,9 +59,9 @@ const shiftRow = (addr, delta) => {
 };
 
 describe('excelGenerator', () => {
-    // A workbook covering several tax years is an aggregate aid: Czech returns are filed per year.
-    const MULTI_YEAR_NOTE_EN = 'This workbook covers more than one tax year. A Czech income tax return is filed separately for each tax year, so the combined totals here are an aggregate aid only — file each year from that year\'s own rows and its own exchange rate.';
-    const MULTI_YEAR_NOTE_CZ = 'Tento sešit zahrnuje více zdaňovacích období. Daňové přiznání se podává za každé zdaňovací období samostatně, proto jsou zde uvedené souhrnné součty pouze pomůckou — každé období podávejte podle jeho vlastních řádků a jeho vlastního kurzu.';
+    // A workbook covering several tax years may show source data, but not filing-row values.
+    const MULTI_YEAR_NOTE_EN = 'This workbook covers more than one tax year. Czech income tax returns are filed separately for each year, so filing-row values are intentionally omitted. Select one tax year to generate values that can be copied to that year\'s return.';
+    const MULTI_YEAR_NOTE_CZ = 'Tento sešit zahrnuje více zdaňovacích období. Daňové přiznání se podává za každé období samostatně, proto jsou hodnoty řádků přiznání záměrně vynechány. Pro hodnoty přenositelné do přiznání vyberte pouze jedno zdaňovací období.';
 
     // Use the first year with known rates from config
     const knownYear = Object.keys(config.exchangeRates).find(y => {
@@ -910,9 +910,9 @@ describe('excelGenerator', () => {
         const CZ_INSTR = 'Pokyny k daňovému přiznání';
 
         const noConversionEn = year =>
-            `${year}: no foreign-currency conversion is required for this tax year — all amounts are already in CZK.`;
+            `${year}: no foreign-currency conversion was applied. Amounts from the uploaded sources are treated as CZK; verify this against the source statements before filing.`;
         const noConversionCz = year =>
-            `${year}: pro toto zdaňovací období není nutný přepočet cizí měny — všechny částky jsou již v CZK.`;
+            `${year}: nebyl použit přepočet cizí měny. Částky z nahraných zdrojů jsou považovány za CZK; před podáním je ověřte podle zdrojových výpisů.`;
         const doNotFileEn = year =>
             `${year}: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.`;
         const verifyEn = year =>
@@ -1079,6 +1079,36 @@ describe('excelGenerator', () => {
                 expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate USD-CZK (2023)')).toBe(false);
                 expect(hasStringInSheet(wb, EN_SHEET, 'Exchange rate EUR-CZK (2023)')).toBe(false);
             });
+
+            it('should not mention DEGIRO when the no-conversion year contains only COI data', () => {
+                const wb = generate({
+                    inputs: {
+                        exchangeRatesForYears: {
+                            '2024': { usdCzk: 0, eurCzk: 0, needsUsd: false, needsEur: false },
+                        },
+                    },
+                    stocks: [],
+                    dividends: [],
+                    esppStocks: [],
+                    coi: {
+                        year: '2024',
+                        employer: 'Employer',
+                        grossIncome: 1000,
+                        incomePaid: 1000,
+                        months: '01',
+                        backpay: 0,
+                        taxBase: 1000,
+                        taxAdvanceFromIncome: 100,
+                        taxAdvanceFromBackpay: 0,
+                        totalTaxAdvance: 100,
+                        taxBonuses: 0,
+                        employerContributions: 0,
+                    },
+                });
+
+                expect(hasStringInSheet(wb, EN_INSTR, noConversionEn('2024'))).toBe(true);
+                expect(Object.values(wb.sharedStrings).some(value => typeof value === 'string' && value.includes('DEGIRO'))).toBe(false);
+            });
         });
 
         it('should judge every selected year on its own required currencies', () => {
@@ -1173,7 +1203,7 @@ describe('excelGenerator', () => {
 
         /** Every `SUM(IF)S(...)*<EN sheet rate cell>` product appearing in a formula. */
         const rateProducts = (formula) =>
-            (formula || '').match(/SUMIFS?\([^)]*\)\*'English fixed USD-CZK'!B\d+/g) || [];
+            (formula || '').match(/(?:SUMIFS?\([^)]*\)|MIN\(SUMIFS\([^)]*\),SUMIFS\([^)]*\)\))\*'English fixed USD-CZK'!B\d+/g) || [];
 
         /** The distinct rate cells a formula multiplies by. */
         const referencedRateCells = (formula) =>
@@ -1327,11 +1357,22 @@ describe('excelGenerator', () => {
             });
         });
 
-        it('should tell the taxpayer that a multi-year workbook is an aggregate aid, not one return', () => {
+        it('should tell the taxpayer to select one year for filing-row values', () => {
             const wb = generate(cryptoYearsInput());
 
             expect(hasStringInSheet(wb, EN_INSTR, MULTI_YEAR_NOTE_EN)).toBe(true);
             expect(hasStringInSheet(wb, CZ_INSTR, MULTI_YEAR_NOTE_CZ)).toBe(true);
+        });
+
+        it('should omit filing-row values from a multi-year instruction sheet', () => {
+            const wb = generate(cryptoYearsInput());
+
+            ['Row 31', 'Row 40', 'Row 401a / 406 / 411', 'Row 207'].forEach(label => {
+                expect(hasStringInSheet(wb, EN_INSTR, label)).toBe(false);
+            });
+            ['Řádek 31', 'Řádek 40', 'Řádek 401a / 406 / 411', 'Řádek 207'].forEach(label => {
+                expect(hasStringInSheet(wb, CZ_INSTR, label)).toBe(false);
+            });
         });
 
         it('should not show the multi-year aggregate note for a single-year workbook', () => {
@@ -1339,6 +1380,31 @@ describe('excelGenerator', () => {
 
             expect(hasStringInSheet(wb, EN_INSTR, MULTI_YEAR_NOTE_EN)).toBe(false);
             expect(hasStringInSheet(wb, CZ_INSTR, MULTI_YEAR_NOTE_CZ)).toBe(false);
+            expect(hasStringInSheet(wb, EN_INSTR, 'Row 31')).toBe(true);
+        });
+
+        it('should also suppress filing rows for legacy multi-year input without configured year keys', () => {
+            const wb = generate({
+                inputs: {
+                    exchangeRate: 23,
+                    exchangeRateEur: 25,
+                    hasEurEntries: true,
+                },
+                stocks: [],
+                dividends: [],
+                esppStocks: [],
+                crypto: {
+                    transactions: [
+                        { dateSold: '06-09-2024', dateAcquired: '02-20-2023', asset: 'ETH', amount: 1.5, cost: 1000, proceeds: 2000, gain: 1000 },
+                        { dateSold: '05-11-2025', dateAcquired: '01-15-2024', asset: 'BTC', amount: 0.2, cost: 3000, proceeds: 5000, gain: 2000 },
+                    ],
+                    incomeTransactions: [],
+                },
+            });
+
+            expect(hasStringInSheet(wb, EN_INSTR, MULTI_YEAR_NOTE_EN)).toBe(true);
+            expect(hasStringInSheet(wb, EN_INSTR, 'Row 40')).toBe(false);
+            expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(false);
         });
 
         it('should keep a single-year crypto report to one dated row and one rate reference', () => {
@@ -1352,7 +1418,7 @@ describe('excelGenerator', () => {
             });
         });
 
-        it('should render only the years whose short-term capital gain is positive', () => {
+        it('should render every short-term sale year and clamp a loss year to zero', () => {
             const wb = generate(cryptoYearsInput({
                 crypto: {
                     transactions: [
@@ -1366,8 +1432,10 @@ describe('excelGenerator', () => {
                 },
             }));
 
-            // 2024: income row only (its net gain is negative); 2025: income + capital gain rows
-            expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2024')).toHaveLength(1);
+            // Both years have an income row and a capital-gain row; the 2024 gain cell is zero.
+            const rows2024 = findAllCellAddrs(wb, EN_SHEET, '12-31-2024');
+            expect(rows2024).toHaveLength(2);
+            expect(getCell(wb, EN_SHEET, `B${rowOf(rows2024[1])}`).v).toBe(0);
             expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2025')).toHaveLength(2);
         });
 
@@ -1385,9 +1453,44 @@ describe('excelGenerator', () => {
             CZK_TOTAL_LABELS.forEach(label => {
                 const formula = formulaBesideLabel(wb, CRYPTO_SHEET, label);
                 // the 2024 component may not silently reuse the 2025 rate
-                expect(formula).toMatch(/"2024"\)\*0/);
-                expect(formula).toContain(`"2025")*${ref2025}`);
+                expect(formula).toMatch(/"2024"\)\)?\*0/);
+                expect(formula).toMatch(new RegExp(`"2025"\\)\\)?\\*${ref2025.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
             });
+        });
+
+        it('should treat a present zero EUR rate as unavailable on the main data sheet', () => {
+            const wb = generate(cryptoYearsInput({
+                inputs: {
+                    exchangeRatesForYears: {
+                        '2024': { usdCzk: 0, eurCzk: 0, needsUsd: false, needsEur: true },
+                    },
+                },
+                crypto: {
+                    transactions: [],
+                    incomeTransactions: [
+                        { date: '02-16-2024', asset: 'ADA', amount: 4.8, value: 100, type: 'Reward' },
+                    ],
+                },
+            }));
+            const incomeDate = findCellAddr(wb, EN_SHEET, '12-31-2024');
+            const convertedCell = getCell(wb, EN_SHEET, `C${rowOf(incomeDate)}`);
+
+            expect(convertedCell.f).toBeNull();
+            expect(convertedCell.v).toBe(0);
+        });
+
+        it('should render capital-gain rows on the main sheets when there are sales but no rewards', () => {
+            const wb = generate(cryptoYearsInput({
+                crypto: {
+                    transactions: [
+                        { dateSold: '06-09-2024', dateAcquired: '02-20-2023', asset: 'ETH', amount: 1.5, cost: 1000, proceeds: 2000, gain: 1000 },
+                    ],
+                    incomeTransactions: [],
+                },
+            }));
+
+            expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2024')).toHaveLength(1);
+            expect(findAllCellAddrs(wb, CZ_SHEET, '12-31-2024')).toHaveLength(1);
         });
 
         // A loss is only deductible inside the tax year that produced it — § 10 has no
@@ -1409,48 +1512,70 @@ describe('excelGenerator', () => {
                 },
             });
 
-            it('should build the taxable CZK totals only from tax years with a positive net gain', () => {
+            it('should report each tax year while capping a loss year at zero', () => {
                 const wb = generate(gainThenLoss());
                 const ref2024 = eurRateRef(wb, '2024');
+                const ref2025 = eurRateRef(wb, '2025');
 
                 ['Total Proceeds (CZK)', 'Total Acquisition Cost (CZK)', 'Net Capital Gain (CZK)'].forEach(label => {
                     const formula = formulaBesideLabel(wb, CRYPTO_SHEET, label);
-                    expect(referencedRateCells(formula)).toEqual([ref2024]);
-                    expect(formula).not.toContain('"2025"');
+                    expect(referencedRateCells(formula)).toEqual([ref2024, ref2025]);
                 });
+                expect(formulaBesideLabel(wb, CRYPTO_SHEET, 'Total Acquisition Cost (CZK)')).toMatch(/MIN\(/);
             });
 
-            it('should keep the Attachment 2 rows when only one of several tax years has a net gain', () => {
+            it('should classify the tax result from proceeds and cost rather than a conflicting imported gain', () => {
+                const wb = generate(cryptoYearsInput({
+                    inputs: {
+                        exchangeRatesForYears: {
+                            '2025': { usdCzk: 0, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: false, needsEur: true },
+                        },
+                    },
+                    crypto: {
+                        transactions: [
+                            { dateSold: '05-11-2025', dateAcquired: '01-15-2024', asset: 'BTC', amount: 0.2, cost: 1000, proceeds: 1600, gain: -600 },
+                        ],
+                        incomeTransactions: [],
+                    },
+                }));
+
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 40')).toBe(true);
+                expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2025')).toHaveLength(1);
+            });
+
+            it('should omit Attachment 2 filing rows from a multi-year workbook', () => {
                 const wb = generate(gainThenLoss());
 
-                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(true);
-                expect(hasStringInSheet(wb, EN_INSTR, 'Row 209')).toBe(true);
-                expect(hasStringInSheet(wb, CZ_INSTR, 'Řádek 207')).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(false);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 209')).toBe(false);
+                expect(hasStringInSheet(wb, CZ_INSTR, 'Řádek 207')).toBe(false);
             });
 
             it('should agree with the per-year capital gain row on the main data sheet', () => {
                 const wb = generate(gainThenLoss());
 
-                // 2024: income row + capital gain row; 2025: income row only (its net is a loss)
+                // Both years keep a capital-gain evidence row; the loss year is clamped to zero.
                 expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2024')).toHaveLength(2);
-                expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2025')).toHaveLength(1);
+                expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2025')).toHaveLength(2);
             });
 
-            it('should omit Row 40 and Attachment 2 when no tax year has a positive net gain', () => {
+            it('should omit Row 40 but keep Attachment 2 for a single loss year', () => {
                 const wb = generate(cryptoYearsInput({
+                    inputs: {
+                        exchangeRatesForYears: {
+                            '2025': { usdCzk: 0, eurCzk: 24.66, gfrInstruction: 'Pokyn GFŘ-D-75', needsUsd: false, needsEur: true },
+                        },
+                    },
                     crypto: {
                         transactions: [
-                            { dateSold: '06-09-2024', dateAcquired: '02-20-2023', asset: 'ETH', amount: 1.5, cost: 600, proceeds: 100, gain: -500 },
                             { dateSold: '05-11-2025', dateAcquired: '01-15-2024', asset: 'BTC', amount: 0.2, cost: 1600, proceeds: 1000, gain: -600 },
                         ],
-                        incomeTransactions: [
-                            { date: '02-16-2024', asset: 'ADA', amount: 4.8, value: 100, type: 'Reward' },
-                        ],
+                        incomeTransactions: [],
                     },
                 }));
 
                 expect(hasStringInSheet(wb, EN_INSTR, 'Row 40')).toBe(false);
-                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(false);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(true);
                 expect(hasStringInSheet(wb, CZ_INSTR, 'Řádek 40')).toBe(false);
             });
 
@@ -1472,9 +1597,25 @@ describe('excelGenerator', () => {
                 }));
 
                 expect(hasStringInSheet(wb, EN_INSTR, 'Row 40')).toBe(false);
-                expect(formulaBesideLabel(wb, CRYPTO_SHEET, 'Net Capital Gain (CZK)')).toMatch(/\*0/);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 207')).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 208')).toBe(true);
+                expect(hasStringInSheet(wb, EN_INSTR, 'Row 209')).toBe(true);
+                expect(findAllCellAddrs(wb, EN_SHEET, '12-31-2025')).toHaveLength(2);
+
+                const proceedsEur = formulaBesideLabel(wb, CRYPTO_SHEET, 'Total Proceeds (EUR)');
+                const allowedCostEur = formulaBesideLabel(wb, CRYPTO_SHEET, 'Total Acquisition Cost (EUR)');
+                const netGainCzk = formulaBesideLabel(wb, CRYPTO_SHEET, 'Net Capital Gain (CZK)');
+
+                expect(proceedsEur).toContain('"2025"');
+                expect(proceedsEur).not.toMatch(/\*0/);
+                expect(allowedCostEur).toMatch(/MIN\(/);
+                expect(netGainCzk).not.toMatch(/-\d/);
+                expect(hasStringInSheet(
+                    wb,
+                    CRYPTO_SHEET,
+                    '2025: net loss — proceeds are reported, deductible cost is capped at proceeds, the partial tax base is 0, and the loss is not carried into another return.'
+                )).toBe(true);
             });
         });
     });
 });
-

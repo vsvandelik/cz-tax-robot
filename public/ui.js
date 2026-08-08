@@ -247,6 +247,9 @@ UI.setupStatusPage = () => {
         if (result.hasEurEntries) {
           yearInfo += ' (includes EUR-denominated entries)';
         }
+        if (selectedYears.length > 1) {
+          yearInfo += '. This workbook contains source data for multiple years; select a single year for copy-ready tax-return row values.';
+        }
         yearWarning.innerHTML = yearInfo;
 
         // Show exchange rate warnings if any

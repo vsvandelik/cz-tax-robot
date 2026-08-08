@@ -122,6 +122,9 @@ const currencyNeedsForYear = (rates, hasEurEntries) => {
     };
 };
 
+const isUsableExchangeRate = value =>
+    typeof value === 'number' && isFinite(value) && value > 0;
+
 // Groups EUR amounts by the tax year of their own date. A Czech return is filed per tax year and
 // § 38 publishes one unified rate per year, so amounts from different years may never be added
 // together before conversion. Entries whose date carries no readable year are kept in their own
@@ -143,6 +146,23 @@ const sortYearKeys = years => Array.from(years).sort((a, b) => {
     if (b === '') return -1;
     return a < b ? -1 : 1;
 });
+
+const getInputTaxYears = input => {
+    const years = new Set();
+    const addDate = date => {
+        const year = getYearFromDate(date);
+        if (year) years.add(year);
+    };
+
+    (input.stocks || []).forEach(entry => addDate(entry.date));
+    (input.dividends || []).forEach(entry => addDate(entry.date));
+    (input.esppStocks || []).forEach(entry => addDate(entry.date));
+    (((input.crypto || {}).transactions) || []).forEach(entry => addDate(entry.dateSold));
+    (((input.crypto || {}).incomeTransactions) || []).forEach(entry => addDate(entry.date));
+    if (input.coi && input.coi.year) years.add(String(input.coi.year));
+
+    return Array.from(years).sort();
+};
 
 const YELLOW_CZK = { ... YELLOW, ... CZK };
 const YELLOW_TITLE = { ... YELLOW, ... TITLE };
@@ -255,11 +275,11 @@ const EN = {
     taxRow209: 'Row 209',
     taxRow209Desc: 'Net Capital Gain (CZK)',
     taxMethodNote: 'For taxpayers who do not keep accounting, this workbook converts USD/EUR amounts for every tax year with a configured non-zero rate using that year\'s annual unified exchange rate (jednotný kurz) under § 38 of the Czech Income Taxes Act. Within such a tax year, do not mix it with daily Czech National Bank (ČNB) rates.',
-    taxMultiYearNote: 'This workbook covers more than one tax year. A Czech income tax return is filed separately for each tax year, so the combined totals here are an aggregate aid only — file each year from that year\'s own rows and its own exchange rate.',
+    taxMultiYearNote: 'This workbook covers more than one tax year. Czech income tax returns are filed separately for each year, so filing-row values are intentionally omitted. Select one tax year to generate values that can be copied to that year\'s return.',
     taxYearSourceLabel: 'Official exchange rate instruction by tax year:',
     taxYearRateUnavailableTemplate: '{year}: exchange rate unavailable — CZK values for this year are 0. Do not file this workbook as-is.',
     taxYearInstructionMissingTemplate: '{year}: official GFŘ instruction not recorded — verify the annual unified exchange rate for this year before filing.',
-    taxYearNoConversionTemplate: '{year}: no foreign-currency conversion is required for this tax year — all amounts are already in CZK.',
+    taxYearNoConversionTemplate: '{year}: no foreign-currency conversion was applied. Amounts from the uploaded sources are treated as CZK; verify this against the source statements before filing.',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -369,11 +389,11 @@ const CZ = {
     taxRow209: 'Řádek 209',
     taxRow209Desc: 'Čistý kapitálový zisk (CZK)',
     taxMethodNote: 'Pro poplatníky, kteří nevedou účetnictví, tento sešit přepočítává částky v USD/EUR za každé zdaňovací období s nastaveným nenulovým kurzem ročním jednotným kurzem podle § 38 zákona o daních z příjmů. V rámci takového zdaňovacího období jej nekombinujte s denními kurzy ČNB.',
-    taxMultiYearNote: 'Tento sešit zahrnuje více zdaňovacích období. Daňové přiznání se podává za každé zdaňovací období samostatně, proto jsou zde uvedené souhrnné součty pouze pomůckou — každé období podávejte podle jeho vlastních řádků a jeho vlastního kurzu.',
+    taxMultiYearNote: 'Tento sešit zahrnuje více zdaňovacích období. Daňové přiznání se podává za každé období samostatně, proto jsou hodnoty řádků přiznání záměrně vynechány. Pro hodnoty přenositelné do přiznání vyberte pouze jedno zdaňovací období.',
     taxYearSourceLabel: 'Oficiální pokyn ke kurzu podle zdaňovacího období:',
     taxYearRateUnavailableTemplate: '{year}: kurz není k dispozici — částky v CZK jsou pro toto období 0. Sešit v tomto stavu nepodávejte.',
     taxYearInstructionMissingTemplate: '{year}: oficiální pokyn GFŘ není evidován — před podáním přiznání ověřte roční jednotný kurz pro toto období.',
-    taxYearNoConversionTemplate: '{year}: pro toto zdaňovací období není nutný přepočet cizí měny — všechny částky jsou již v CZK.',
+    taxYearNoConversionTemplate: '{year}: nebyl použit přepočet cizí měny. Částky z nahraných zdrojů jsou považovány za CZK; před podáním je ověřte podle zdrojových výpisů.',
     taxFormUrl: 'https://www.daneelektronicky.cz/',
 };
 
@@ -407,19 +427,27 @@ const generate = (input) => {
     let totalProceedsCzkRef = null;
     let totalAcquisitionCostCzkRef = null;
     let hasPositiveNetCapGain = false;
+    let hasShortTermCryptoActivity = false;
     if (input.crypto && (
         (input.crypto.transactions && input.crypto.transactions.length > 0) ||
         (input.crypto.incomeTransactions && input.crypto.incomeTransactions.length > 0)
     )) {
         const crypto_ws = wb.addWorksheet('Crypto Gains', WORKSHEET_OPTIONS);
-        ({ netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain } = populateCryptoCapitalGainsSheet(crypto_ws, input, enYearExchangeRateRows));
+        ({
+            netCapGainCzkRef,
+            totalIncomeCzkRef,
+            totalProceedsCzkRef,
+            totalAcquisitionCostCzkRef,
+            hasPositiveNetCapGain,
+            hasShortTermCryptoActivity,
+        } = populateCryptoCapitalGainsSheet(crypto_ws, input, enYearExchangeRateRows));
     }
 
     const instructions_ws = wb.addWorksheet(EN.taxInstructionsSheet, INSTRUCTIONS_WORKSHEET_OPTIONS);
-    populateTaxInstructionsSheet(instructions_ws, input, EN, enSummaryRefs, netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain);
+    populateTaxInstructionsSheet(instructions_ws, input, EN, enSummaryRefs, netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain, hasShortTermCryptoActivity);
 
     const cz_instructions_ws = wb.addWorksheet(CZ.taxInstructionsSheet, INSTRUCTIONS_WORKSHEET_OPTIONS);
-    populateTaxInstructionsSheet(cz_instructions_ws, input, CZ, czSummaryRefs, netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain);
+    populateTaxInstructionsSheet(cz_instructions_ws, input, CZ, czSummaryRefs, netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain, hasShortTermCryptoActivity);
 
     return wb;
 }
@@ -473,7 +501,12 @@ const populateWorksheet = (ws, input, locale) => {
             }
             rateRowOffset += 1;
         }
-        yearExchangeRateRows[year] = { usdRow, eurRow };
+        yearExchangeRateRows[year] = {
+            usdRow,
+            eurRow,
+            usdUsable: !needsUsd || isUsableExchangeRate(rates.usdCzk),
+            eurUsable: !needsEur || isUsableExchangeRate(rates.eurCzk),
+        };
     });
 
     // If no years configured (backward compat), write a single generic row
@@ -486,10 +519,20 @@ const populateWorksheet = (ws, input, locale) => {
             ws.cell(rowCursor + 2, 1).string(locale.exchangeRateEURCZK);
             const eurRate = input.inputs.exchangeRateEur || 0;
             ws.cell(rowCursor + 2, 2).number(eurRate).style(CZK);
-            yearExchangeRateRows['_default'] = { usdRow: rowCursor + 1, eurRow: rowCursor + 2 };
+            yearExchangeRateRows['_default'] = {
+                usdRow: rowCursor + 1,
+                eurRow: rowCursor + 2,
+                usdUsable: isUsableExchangeRate(usdRate),
+                eurUsable: isUsableExchangeRate(eurRate),
+            };
             rateRowOffset = 3;
         } else {
-            yearExchangeRateRows['_default'] = { usdRow: rowCursor + 1, eurRow: null };
+            yearExchangeRateRows['_default'] = {
+                usdRow: rowCursor + 1,
+                eurRow: null,
+                usdUsable: isUsableExchangeRate(usdRate),
+                eurUsable: false,
+            };
         }
     }
 
@@ -502,7 +545,7 @@ const populateWorksheet = (ws, input, locale) => {
     const usdRateRefForEntry = (dateString) => {
         const year = getYearFromDate(dateString);
         const yearRows = (year && yearExchangeRateRows[year]) || yearExchangeRateRows['_default'];
-        if (!yearRows || !yearRows.usdRow) {
+        if (!yearRows || !yearRows.usdRow || !yearRows.usdUsable) {
             return null;
         }
         return xl.getExcelCellRef(yearRows.usdRow, 2);
@@ -511,7 +554,7 @@ const populateWorksheet = (ws, input, locale) => {
     // Same rule for EUR: exact tax year, or the legacy `_default` block. Never another year.
     const eurRateRefForYear = (year) => {
         const yearRows = (year && yearExchangeRateRows[year]) || yearExchangeRateRows['_default'];
-        if (!yearRows || !yearRows.eurRow) {
+        if (!yearRows || !yearRows.eurRow || !yearRows.eurUsable) {
             return null;
         }
         return xl.getExcelCellRef(yearRows.eurRow, 2);
@@ -689,54 +732,57 @@ const populateWorksheet = (ws, input, locale) => {
     };
     rowCursor += 2; // advance to last summary row (overallTaxCZK)
 
-    // Cryptocurrencies income section (only if income transactions exist)
+    // Cryptocurrency sections
     const cryptoIncomeTxs = (input.crypto && input.crypto.incomeTransactions) || [];
-    if (cryptoIncomeTxs.length > 0) {
+    const cryptoTxs = (input.crypto && input.crypto.transactions) || [];
+    if (cryptoIncomeTxs.length > 0 || cryptoTxs.length > 0) {
         rowCursor += 1 + SKIP_ROW;
+        let lastCryptoSectionEndRow = rowCursor - 1;
 
-        // One row per tax year: each year's EUR total is converted with that year's own § 38
-        // unified rate. Adding the years together first and multiplying by a single rate would
-        // misstate every year but one.
-        const incomeEurByYear = sumEurByYear(cryptoIncomeTxs, tx => tx.date, tx => tx.value);
-        const incomeYears = sortYearKeys(incomeEurByYear.keys());
+        if (cryptoIncomeTxs.length > 0) {
+            // One row per tax year: each year's EUR total is converted with that year's own § 38
+            // unified rate. Adding the years together first and multiplying by a single rate would
+            // misstate every year but one.
+            const incomeEurByYear = sumEurByYear(cryptoIncomeTxs, tx => tx.date, tx => tx.value);
+            const incomeYears = sortYearKeys(incomeEurByYear.keys());
+            const sectionStartRow = rowCursor;
 
-        const sectionStartRow = rowCursor;
+            ws.cell(sectionStartRow, 1).string(`${locale.cryptoIncomeSection} (${locale.seeCryptoGainsPage})`).style(TITLE);
+            ws.cell(sectionStartRow + 1, 1).string(locale.date).style(HEADER);
+            ws.cell(sectionStartRow + 1, 2).string(locale.cryptoIncomeEUR).style(HEADER);
+            ws.cell(sectionStartRow + 1, 3).string(locale.cryptoIncomeCZK).style(HEADER);
 
-        // Crypto income section (cols 1–3)
-        ws.cell(sectionStartRow, 1).string(`${locale.cryptoIncomeSection} (${locale.seeCryptoGainsPage})`).style(TITLE);
+            incomeYears.forEach((year, i) => {
+                const r = sectionStartRow + 2 + i;
+                ws.cell(r, 1).string(year ? `12-31-${year}` : '');
+                ws.cell(r, 2).number(incomeEurByYear.get(year)).style(EUR);
+                const yearEurCell = xl.getExcelCellRef(r, 2);
+                const eurCzkRef = eurRateRefForYear(year);
+                if (eurCzkRef) {
+                    ws.cell(r, 3).formula(`${yearEurCell}*${eurCzkRef}`).style(CZK);
+                } else {
+                    ws.cell(r, 3).number(0).style({ ...CZK, ...WARNING });
+                }
+            });
 
-        ws.cell(sectionStartRow + 1, 1).string(locale.date).style(HEADER);
-        ws.cell(sectionStartRow + 1, 2).string(locale.cryptoIncomeEUR).style(HEADER);
-        ws.cell(sectionStartRow + 1, 3).string(locale.cryptoIncomeCZK).style(HEADER);
-
-        incomeYears.forEach((year, i) => {
-            const r = sectionStartRow + 2 + i;
-            ws.cell(r, 1).string(year ? `12-31-${year}` : '');
-            ws.cell(r, 2).number(incomeEurByYear.get(year)).style(EUR);
-            const yearEurCell = xl.getExcelCellRef(r, 2);
-            const eurCzkRef = eurRateRefForYear(year);
-            if (eurCzkRef) {
-                ws.cell(r, 3).formula(`${yearEurCell}*${eurCzkRef}`).style(CZK);
-            } else {
-                ws.cell(r, 3).number(0).style({ ...CZK, ...WARNING });
-            }
-        });
-
-        // Net capital gain section (cols 1–3, below income section) — one row per tax year whose
-        // short-term (< 3 years) net gain is positive
-        const cryptoTxs = (input.crypto && input.crypto.transactions) || [];
-        let lastCryptoSectionEndRow = sectionStartRow + 1 + incomeYears.length;
+            lastCryptoSectionEndRow = sectionStartRow + 1 + incomeYears.length;
+        }
 
         if (cryptoTxs.length > 0) {
             const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
             const shortTermTxs = cryptoTxs
                 .filter(tx => (parseMDY(tx.dateSold) - parseMDY(tx.dateAcquired)) / MS_PER_YEAR < 3);
-            const netCapGainEurByYear = sumEurByYear(shortTermTxs, tx => tx.dateSold, tx => tx.gain);
-            const capGainYears = sortYearKeys(netCapGainEurByYear.keys())
-                .filter(year => netCapGainEurByYear.get(year) > 0);
+            const netCapGainEurByYear = sumEurByYear(
+                shortTermTxs,
+                tx => tx.dateSold,
+                tx => (tx.proceeds || 0) - (tx.cost || 0)
+            );
+            const capGainYears = sortYearKeys(netCapGainEurByYear.keys());
 
             if (capGainYears.length > 0) {
-                const capGainStartRow = lastCryptoSectionEndRow + 2;
+                const capGainStartRow = cryptoIncomeTxs.length > 0
+                    ? lastCryptoSectionEndRow + 2
+                    : rowCursor;
 
                 ws.cell(capGainStartRow, 1).string(`${locale.cryptoCapGainSection} (${locale.seeCryptoGainsPage})`).style(TITLE);
 
@@ -747,7 +793,7 @@ const populateWorksheet = (ws, input, locale) => {
                 capGainYears.forEach((year, i) => {
                     const r = capGainStartRow + 2 + i;
                     ws.cell(r, 1).string(year ? `12-31-${year}` : '');
-                    ws.cell(r, 2).number(netCapGainEurByYear.get(year)).style(EUR);
+                    ws.cell(r, 2).number(Math.max(netCapGainEurByYear.get(year), 0)).style(EUR);
                     const yearEurCell = xl.getExcelCellRef(r, 2);
                     const capGainEurCzkRef = eurRateRefForYear(year);
                     if (capGainEurCzkRef) {
@@ -829,7 +875,7 @@ const populateWorksheet = (ws, input, locale) => {
     return { summaryRefs, yearExchangeRateRows };
 }
 
-const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain) => {
+const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain, hasShortTermCryptoActivity) => {
     let row = 1;
 
     // Cross-sheet formula helper: references cells on the data sheet for this locale
@@ -854,14 +900,13 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
     // workbook cannot honestly cite one — what the taxpayer has to do before filing.
     const exchangeRatesForYears = (input.inputs && input.inputs.exchangeRatesForYears) || {};
     const configuredYears = Object.keys(exchangeRatesForYears).sort();
+    const workbookYears = configuredYears.length > 0 ? configuredYears : getInputTaxYears(input);
     const hasEurEntries = input.inputs && input.inputs.hasEurEntries !== undefined
         ? input.inputs.hasEurEntries
         : true;
-    const isUsableRate = value => typeof value === 'number' && isFinite(value) && value > 0;
-
-    // A workbook covering several tax years is an aggregate aid only: a Czech return is filed per
-    // tax year, each with its own rows and its own § 38 unified rate.
-    if (configuredYears.length > 1) {
+    // A Czech return is filed per tax year. Multi-year workbooks keep their source data, but omit
+    // filing-row values so no cross-year aggregate can be copied into a return.
+    if (workbookYears.length > 1) {
         ws.cell(row, 1).string(locale.taxMultiYearNote).style({ font: { italic: true } });
         row += 1;
     }
@@ -876,8 +921,8 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
             // crypto-only year is not unusable because the USD rate is missing, and a
             // Degiro/COI-only year converts nothing, so no instruction applies to it at all.
             const { needsUsd, needsEur } = currencyNeedsForYear(rates, hasEurEntries);
-            const requiredRatesUsable = (!needsUsd || isUsableRate(rates.usdCzk))
-                && (!needsEur || isUsableRate(rates.eurCzk));
+            const requiredRatesUsable = (!needsUsd || isUsableExchangeRate(rates.usdCzk))
+                && (!needsEur || isUsableExchangeRate(rates.eurCzk));
 
             if (!needsUsd && !needsEur) {
                 ws.cell(row, 1).string(locale.taxYearNoConversionTemplate.replace('{year}', year));
@@ -892,6 +937,10 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
         });
     }
     row += 1;
+
+    if (workbookYears.length > 1) {
+        return;
+    }
 
     // Table headers
     const headerStyle = { ...HEADER, ...TITLE, ...LIGHT_GRAY };
@@ -989,7 +1038,7 @@ const populateTaxInstructionsSheet = (ws, input, locale, summaryRefs, netCapGain
     row += 2;
 
     // === SECTION: Attachment 2 (crypto capital gains) ===
-    if (hasPositiveNetCapGain) {
+    if (hasShortTermCryptoActivity) {
         const cgRef = (ref) => `'Crypto Gains'!${ref}`;
 
         ws.cell(row, 1).string(locale.taxAtt2Title).style(BLUE_TITLE);
@@ -1045,7 +1094,7 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     const getEurCzkRef = (year) => {
         const yearRows = enYearExchangeRateRows
             && ((year && enYearExchangeRateRows[year]) || enYearExchangeRateRows['_default']);
-        if (!yearRows || !yearRows.eurRow) return null;
+        if (!yearRows || !yearRows.eurRow || !yearRows.eurUsable) return null;
         return `'${EN.sheet}'!${xl.getExcelCellRef(yearRows.eurRow, 2)}`;
     };
 
@@ -1105,7 +1154,8 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
         const yearSold = getYearFromDate(tx.dateSold) || '';
         ws.cell(r, COL_YEAR_SOLD).string(yearSold);
         if (holdingYears < 3) {
-            netShortTermGainEurByYear.set(yearSold, (netShortTermGainEurByYear.get(yearSold) || 0) + (tx.gain || 0));
+            const taxableResult = (tx.proceeds || 0) - (tx.cost || 0);
+            netShortTermGainEurByYear.set(yearSold, (netShortTermGainEurByYear.get(yearSold) || 0) + taxableResult);
         }
     });
 
@@ -1133,13 +1183,16 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     ws.cell(totalRow, COL_PROCEEDS).formula(`SUM(${procBegin}:${procEnd})`).style({ ...YELLOW, ...EUR });
     ws.cell(totalRow, COL_GAIN).formula(`SUM(${gainBegin}:${gainEnd})`).style({ ...YELLOW, ...EUR });
 
-    // Row N+4: Capital Gains Summary section — the taxable part of the table: sold within 3 years
-    // and belonging to a tax year that ended in a net gain.
+    // Row N+4: Capital Gains Summary section — reportable short-term sales. § 10 expenses are
+    // capped at the income of the same type in each tax year, so a loss year still reports its
+    // proceeds but contributes a zero partial tax base rather than disappearing.
     row += 2; // blank gap after totals
-    const gainYears = sortYearKeys(netShortTermGainEurByYear.keys())
+    const reportYears = sortYearKeys(netShortTermGainEurByYear.keys())
+        .filter(year => year);
+    const gainYears = reportYears
         .filter(year => netShortTermGainEurByYear.get(year) > 0);
-    const excludedLossYears = sortYearKeys(netShortTermGainEurByYear.keys())
-        .filter(year => year && netShortTermGainEurByYear.get(year) <= 0);
+    const excludedLossYears = reportYears
+        .filter(year => netShortTermGainEurByYear.get(year) <= 0);
 
     const summaryTitleRow = row;
     ws.cell(summaryTitleRow, 1).string('Capital Gains Summary (sold within 3 years)').style(BLUE_TITLE);
@@ -1147,44 +1200,50 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     row += 1;
 
     if (excludedLossYears.length > 0) {
-        ws.cell(row, 1).string(`Excluded — no net gain to tax in ${excludedLossYears.join(', ')}; a loss belongs to its own tax year and is not carried into another return.`);
+        ws.cell(row, 1).string(`${excludedLossYears.join(', ')}: net loss — proceeds are reported, deductible cost is capped at proceeds, the partial tax base is 0, and the loss is not carried into another return.`);
         row += 1;
     }
 
-    // Each tax year is summed on its own, in EUR as well, so the EUR and CZK rows always describe
-    // the same set of transactions.
-    const sumWithin3y = (valueBegin, valueEnd) => {
-        if (gainYears.length === 0) {
+    const sumByReportYear = (valueBegin, valueEnd) => {
+        if (reportYears.length === 0) {
             return `SUMIF(${within3yBegin}:${within3yEnd},"Yes",${valueBegin}:${valueEnd})*0`;
         }
-        return gainYears
+        return reportYears
             .map(year => `SUMIFS(${valueBegin}:${valueEnd},${within3yBegin}:${within3yEnd},"Yes",${yearSoldBegin}:${yearSoldEnd},"${year}")`)
             .join('+');
     };
 
-    // CZK totals additionally may not mix years: § 38 publishes one unified rate per tax year, so
-    // each year's sum is multiplied by that year's own rate. A year whose rate row does not
-    // exist contributes a flagged `*0` instead of borrowing another year's rate.
-    const sumWithin3yInCzk = (valueBegin, valueEnd) => {
-        if (gainYears.length === 0) {
-            return `${sumWithin3y(valueBegin, valueEnd)}*0`;
+    const allowedCostForYear = year => {
+        const cost = `SUMIFS(${costBegin}:${costEnd},${within3yBegin}:${within3yEnd},"Yes",${yearSoldBegin}:${yearSoldEnd},"${year}")`;
+        const proceeds = `SUMIFS(${procBegin}:${procEnd},${within3yBegin}:${within3yEnd},"Yes",${yearSoldBegin}:${yearSoldEnd},"${year}")`;
+        return `MIN(${cost},${proceeds})`;
+    };
+
+    const allowedCostEurFormula = reportYears.length === 0
+        ? `SUMIF(${within3yBegin}:${within3yEnd},"Yes",${costBegin}:${costEnd})*0`
+        : reportYears.map(allowedCostForYear).join('+');
+
+    const sumByReportYearInCzk = (perYearFormula) => {
+        if (reportYears.length === 0) {
+            return '0';
         }
-        return gainYears
+        return reportYears
             .map(year => {
                 const rateRef = getEurCzkRef(year);
-                const perYear = `SUMIFS(${valueBegin}:${valueEnd},${within3yBegin}:${within3yEnd},"Yes",${yearSoldBegin}:${yearSoldEnd},"${year}")`;
-                return `${perYear}*${rateRef || 0}`;
+                return `${perYearFormula(year)}*${rateRef || 0}`;
             })
             .join('+');
     };
 
-    const totalProceedsCzkFormula = sumWithin3yInCzk(procBegin, procEnd);
-    const totalAcquisitionCostCzkFormula = sumWithin3yInCzk(costBegin, costEnd);
+    const proceedsForYear = year =>
+        `SUMIFS(${procBegin}:${procEnd},${within3yBegin}:${within3yEnd},"Yes",${yearSoldBegin}:${yearSoldEnd},"${year}")`;
+    const totalProceedsCzkFormula = sumByReportYearInCzk(proceedsForYear);
+    const totalAcquisitionCostCzkFormula = sumByReportYearInCzk(allowedCostForYear);
 
     const summaryRows = [
         {
             label:   'Total Proceeds (EUR)',
-            formula: sumWithin3y(procBegin, procEnd),
+            formula: sumByReportYear(procBegin, procEnd),
             style:   { ...BLUE, ...EUR },
         },
         {
@@ -1194,7 +1253,7 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
         },
         {
             label:   'Total Acquisition Cost (EUR)',
-            formula: sumWithin3y(costBegin, costEnd),
+            formula: allowedCostEurFormula,
             style:   { ...BLUE, ...EUR },
         },
         {
@@ -1204,7 +1263,7 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
         },
         {
             label:   'Net Capital Gain (EUR)',
-            formula: sumWithin3y(gainBegin, gainEnd),
+            formula: `ROUND(${sumByReportYear(procBegin, procEnd)}-(${allowedCostEurFormula}),2)`,
             style:   { ...BLUE, ...EUR },
         },
         {
@@ -1224,6 +1283,7 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
     // cross-year sum would let a loss in one return cancel a gain that another return still owes
     // tax on, and would contradict the per-year rows on the main data sheet.
     const hasPositiveNetCapGain = gainYears.length > 0;
+    const hasShortTermCryptoActivity = reportYears.length > 0;
     summaryRows.forEach(({ label, formula, style }) => {
         ws.cell(row, 1).string(label).style(BLUE_TITLE);
         ws.cell(row, 2).formula(formula).style(style);
@@ -1314,7 +1374,14 @@ const populateCryptoCapitalGainsSheet = (ws, input, enYearExchangeRateRows) => {
         totalIncomeCzkRef = xl.getExcelCellRef(row, 2);
     }
 
-    return { netCapGainCzkRef, totalIncomeCzkRef, totalProceedsCzkRef, totalAcquisitionCostCzkRef, hasPositiveNetCapGain };
+    return {
+        netCapGainCzkRef,
+        totalIncomeCzkRef,
+        totalProceedsCzkRef,
+        totalAcquisitionCostCzkRef,
+        hasPositiveNetCapGain,
+        hasShortTermCryptoActivity,
+    };
 };
 
 module.exports = {

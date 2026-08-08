@@ -57,13 +57,13 @@ Not every tax year converts every currency, and the workbook may only demand —
 | Data in the selected year | USD-CZK needed | EUR-CZK needed |
 |---|---|---|
 | Fidelity / Morgan Stanley stocks, dividends, ESPP | yes | no |
-| Degiro dividends (already CZK) | no | no |
+| Degiro dividends (assumed CZK; verify the statement) | no | no |
 | Crypto capital gains / rewards income (Koinly FIFO, EUR) | no | yes |
 | COI only | no | no |
 
 `getCurrencyRequirementsForYears(filtered, selectedYears)` in `serverHelpers.js` derives this per year from the filtered data (it tolerates missing arrays, `null` entries and unreadable dates). The result is passed to `buildExchangeRatesForYears(...)`, which attaches `needsUsd`/`needsEur` to each year's rate object and raises a warning only for a currency that year really converts. The generator then creates only the rate rows a year uses, and the instructions sheet decides per year:
 
-- neither currency required → a localized line saying no foreign-currency conversion is required for that year (no instruction is cited);
+- neither currency required → a localized line saying no conversion was applied and source currency must be verified (no instruction is cited);
 - a required rate is zero/missing → an explicit do-not-file warning;
 - all required rates usable → the year's `gfrInstruction`, or a verify-before-filing line when none is recorded.
 
